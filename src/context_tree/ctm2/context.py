@@ -95,7 +95,6 @@ def user_points(store, turn):
 
 
 RECENT_CONVERSATION = 6     # block D: last turns of the conversation (any work) in a new executor's context
-BUDGET = 32000              # 2026-11-19 (was 24000; with progress V4 the farthest sibling exchanges were cut) characters of a new executor's initial context; above it the farthest parts go to lower resolution
                             # (block D: no loss at 24k on t1, a drop at 16k; most labeled contexts are below both)
 
 
@@ -241,16 +240,16 @@ def initial_context(store, task, *, turn, at, message, thread_turns=6, thread_te
     askable = [_title(store, n) for n in path[1:]] + [d['title'] for d in docs[:-10]] + [f"the full progress and execution record of the task \"{w.get('title', '')}\""]
     words = task_segments(store, task, turn) or [message]
 
-    def assemble(lv):
-        # resolution by budget (concept 3.2): lv 0 is the full context; each level lowers the farthest parts first --
-        # 1 siblings without their exchanges (L1 cards), 2 shorter recent conversation, 3 fewer own exchanges,
-        # 4 siblings as handles (L0), 5 fewer recent turns. The task, its constraints and decisions, the user's words stay.
-        own_turns = all_own_turns[-(3 if lv >= 3 else thread_turns):]
+    def assemble():
+        # resolution by distance (concept 3.2), with no overall length budget: each part has its own size, the farther parts
+        # are given at lower resolution, and nothing further is cut (2026-11-25: the 32,000-character budget cut half of the
+        # real contexts, removing what executors needed; the largest full context was about 47,000 characters)
+        own_turns = all_own_turns[-thread_turns:]
         thread = [_exchange(store, i, thread_text) for i in own_turns]
         # block D: a new request often builds directly on what was just done in another work (the user alternates works in
         # one conversation); the tree-based scope does not reach it, so the conversation's last turns go in verbatim, marked
-        recent_conv = [_exchange(store, i, thread_text, *((600, 400) if lv >= 2 else (1500, 1500)))
-                       for i in (conv_turns[-3:] if lv >= 5 else conv_turns) if i not in own_turns]
+        recent_conv = [_exchange(store, i, thread_text, 1500, 1500)
+                       for i in conv_turns if i not in own_turns]
         sib_parts = []
         for s, sd, nodes, sp, sdec, sres, rel_ in sib_info:
             near = s == nearest
@@ -258,18 +257,16 @@ def initial_context(store, task, *, turn, at, message, thread_turns=6, thread_te
             asked, facts, sturns = sib_more[s]
             # resolution by distance (concept 3.2): the nearest sibling keeps its original exchanges longest, the others lose them first
             if near:
-                n_x, ul, al = ((4, 2000, 2500) if lv < 2 else (2, 1500, 1500) if lv < 4 else (0, 0, 0))
+                n_x, ul, al = 4, 2000, 2500
             else:
-                n_x, ul, al = ((2, 1000, 800) if lv < 1 else (0, 0, 0))
-            if lv >= 4 and not near:
-                sib_parts.append(head); continue
+                n_x, ul, al = 2, 1000, 800
             sx_turns = sturns[-n_x:] if n_x else []
             sx = [_exchange(store, i, thread_text, ul, al) for i in sx_turns]
             full = {i for i in sx_turns if _complete(store, i, thread_text, ul, al)}   # concept 3.2: one resolution per turn --
             sp = [x for t_, x in sib_prog_t[s] if t_ not in full][-2:]                 # a turn shown in original text needs no summary
             sib_parts.append(NL.join([head, 'Results and progress:', _lines(sres + sp), 'Decisions made:', _lines(sdec),
                                       'Environment and locations:', _lines(facts[-(8 if near else 4):])]
-                                     + (['Questions asked (conclusions):', _lines(asked[-(3 if near else 2):])] if asked and lv < 4 else [])
+                                     + (['Questions asked (conclusions):', _lines(asked[-(3 if near else 2):])] if asked else [])
                                      + ((['Latest exchanges (original text):'] + sx) if sx else [])))
         parts = [FIXED + (NL + READONLY if readonly else ''),
                  '## The task now', f"Task: {' / '.join(_title(store, n) for n in reversed(path))}", f"Purpose: {w.get('purpose', '')}",
@@ -289,16 +286,11 @@ def initial_context(store, task, *, turn, at, message, thread_turns=6, thread_te
                  *(['## The latest turns of the conversation (original text, oldest first; they may belong to other works - use them only to understand what this message refers to; their requirements belong to their own works)'] + recent_conv
                    if recent_conv else []),
                  '## What the user points to this time', _lines(user_points(store, turn)),
-                 '## Items you can ask CTM about' + (' (for length, farther works and exchanges are given only as summaries or titles; ask CTM for them when needed)' if lv else ''), _lines(askable),
+                 '## Items you can ask CTM about', _lines(askable),
                  "## The goal: the user's words this time", _flat(NL.join(words))]
         return NL.join(parts)
 
-    text = assemble(0)
-    lv = 0
-    while BUDGET and len(text) > BUDGET and lv < 5:   # over budget: lower the resolution of the farthest parts first
-        lv += 1
-        text = assemble(lv)
-    return text
+    return assemble()
 
 
 def research_summary(store, rid, at):

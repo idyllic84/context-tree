@@ -82,7 +82,7 @@ Decision→supersedes→old decision; FileVersion→prev→FileVersion. All node
 
 ### 3.2 Resolution
 
-Nodes are represented in layers: L0 handle, L1 card, L2 details, and L3 original text. One layer is selected for each node at delivery; L1 is derived from L2. Execution context has a length budget. When it is exceeded, first lower the resolution of the parts farthest from the current work; do not lower the resolution of the current task, constraints and decisions, or the user's exact words.
+Nodes are represented in layers: L0 handle, L1 card, L2 details, and L3 original text. One layer is selected for each node at delivery; L1 is derived from L2. Execution context chooses the layer by distance from the current work: the nearest work in original text, farther work as cards or handles; the current task, its constraints and decisions, and the user's exact words are always complete. There is no overall length budget beyond this: the context stays far below the executors' real limits, and cutting it further removes what they need.
 
 ### 3.3 Root Node (Global Layer)
 

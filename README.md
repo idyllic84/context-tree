@@ -12,7 +12,7 @@ Agent sessions forget, get replaced and get compacted. CTM keeps continuity outs
   Executor reports never replace what the user said.
 - **Localization.** Each message (or part of one) is delivered to the right work: continue it, start a new one under the right
   goal, ask a side question, control an executor, or just let CTM remember something.
-- **Small, sufficient context.** Executor context is assembled from the memory by code, within a budget, rather than written
+- **Small, sufficient context.** Executor context is assembled from the memory by code, nearer work in more detail, rather than written
   freely by a model.
 - **Measured block by block.** Each judgment (delivery, memory, context, progress, control, query, maintenance, relay) is
   evaluated on its own with reference inputs.

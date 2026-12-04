@@ -255,6 +255,18 @@ A task to “add an available region to a service's configuration” went throug
   Second, “what it said is wrong, delete it” was a withdrawal, but memory could only add and replace: it was recorded as “rejected: delete this rule,” and then replaced a user requirement that was still valid. CTM subsequently answered on the user's behalf based on this, and what it relayed to the executor contradicted itself. A separate “withdrawal” category was tried for memory, but it was never used in evaluation (the extraction step cannot see entries already recorded), so it was not adopted; the prematurely written entry at the source was eliminated by delaying the write. When incorrectly matched replacements were retested in block 3, their general form was measured: when the user reiterated a misunderstood rule, the recorded “rejected: misunderstanding” replaced the rule, because the replacement step could see that the old entry was rejected but could not see that the new entry was rejected; after this was added, losses fell from 10→3.
 - The execution view errored as soon as it had a real executor for the first time—the data used in offline tests and browser checks had never contained an executor.
 
+### 6.4 Removing the context budget (2026-11-25)
+
+- A new executor's initial context had a 32,000-character budget (24,000 until 11-19); above it, five levels of degradation lowered the
+  farther parts first (siblings' original exchanges, the recent conversation, this task's exchanges, siblings to titles).
+- The budget had already been raised once because it cut what executors needed, and it went against a principle written earlier
+  (budgets follow each model's real limits; no artificially small window). Measured on the real CTM directory: it cut 85 of 180 tasks'
+  contexts; uncut, the median context is about 31,000 characters and the largest about 47,000, far below the executors' windows.
+- **Choice** (the user: the budget is too small, and no degradation is needed): no overall length budget. Each part keeps its own size
+  and resolution by distance (the nearest sibling in more original text than the farther ones); nothing is cut beyond that.
+- Lesson: a limit added for safety must be checked against the real limit and against how often it fires on real data; a small fixed
+  window that fires on half of the cases is a judgment about content, made by code.
+
 ## 7. Patterns in Decision-Making
 
 1. **Structure takes priority over similarity.** This appeared three times (V3 branching by tree, selecting candidates by pointing method in the seventh turn, and vetoing the addition of related work based on similarity). Each time, it was because similar things do not necessarily belong to the same matter.
