@@ -39,6 +39,8 @@ def make_handler(pilot):
                 self._json({'items': pilot.items})
             elif self.path == '/api/tree':
                 self._json(pilot.tree())
+            elif self.path == '/api/status':             # for stop and restart scripts: is an executor working now
+                self._json(pilot.status())
             elif self.path == '/api/events':
                 self._events()
             elif self.path.startswith('/api/view/'):         # /api/view/<page|doc|queries|executions>[/<id>]

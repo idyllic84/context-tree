@@ -65,6 +65,10 @@ context-tree --root <CTM directory> --open
 
 The CTM directory holds the runtime data (memory, conversation, executor sessions, logs). It is private: keep it outside Git.
 
+Work is not lost when CTM stops or fails: executions cut off half-way can be continued after a restart, a message CTM could not
+handle can be sent again, any work's executor session can be continued in pi directly, and memory is backed up daily
+(see [Not losing work](docs/development.md#not-losing-work)).
+
 ## Configuration
 
 | Variable | Use |

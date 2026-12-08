@@ -674,6 +674,7 @@ async function openPage(id, keepScroll = false) {
   if (viewId !== id || tab !== 'page') return;     // another click came first
   if (p.error) { $('#panel').innerHTML = `<div class="empty">${esc(p.error)}</div>`; return; }
   if (p.kind === 'root') return renderRoot(p);
+  pageData[id] = p;
   const n = byId.get(id) || {}, pinned = tree.selection === id;
   const proposals = n.status === 'proposed' || (kids.get(id) || []).some((c) => c.status === 'proposed');
   const T = (x) => esc((p.titles || {})[x] || titleOf(x));
@@ -701,6 +702,7 @@ async function openPage(id, keepScroll = false) {
     <div class="actbar" role="toolbar" aria-label="Actions on this work">
       <button class="primary${pinned ? ' on' : ''}" data-act="pin" aria-pressed="${pinned}" title="${pinned ? 'Pinned: messages all go to this work; click again to unpin' : 'Send the next message to this work (unpinned, CTM decides)'}">${pinned ? '✓ Send here' : 'Send here'}</button>
       ${n.busy ? '<button class="danger" data-act="stop">Stop the execution…</button>' : ''}
+      ${p.direct ? '<button data-act="direct" title="Open this work\'s executor session in pi yourself, without CTM">Continue outside CTM…</button>' : ''}
       ${proposals ? '<button data-act="approve">Approve the proposals</button>' : ''}
       <button data-act="child">New child work…</button>
       <button data-act="move">Move to…</button>
@@ -759,7 +761,7 @@ async function renderExecutions() {
   $('#panel').innerHTML = '<div class="meta">The executors of the works; their replies go to CTM, and the conversation shows CTM\'s relays.</div>' + ((e.items || []).map((x) =>
     `<div class="q"><a data-open="${x.task}">${esc(x.title || x.task)}</a> <span class="tag">${esc(x.form || '')}</span>
      ${x.busy ? `<span class="badge run">working${x.tool ? ': ' + esc(x.tool) : ''}</span>` : x.queued ? '<span class="tag">queued (another executor is changing the same directory)</span>' :
-       `<span class="tag">${esc({waiting: 'waiting', idle: 'idle', working: 'working'}[x.state] || x.state || '')}</span>`}
+       `<span class="tag">${esc({waiting: 'waiting', idle: 'idle', working: 'working', interrupted: 'interrupted (continue it in the conversation)'}[x.state] || x.state || '')}</span>`}
      <button class="link" data-record="${x.run}">execution record</button>${x.latest_output ? `<div class="meta">${esc(x.latest_output)}</div>` : ''}</div>`).join('') || '<div class="empty">No executors.</div>');
 }
 
@@ -810,6 +812,7 @@ async function renderExecutions() {
                           ...(n.run ? [{label: 'View the execution record', fn: () => openRecord(n.run)}] : []),
                           {sep: true}, {label: 'Copy id ' + id, fn: () => navigator.clipboard && navigator.clipboard.writeText(id)}]);
       }
+      case 'direct': return directUse(id);
       case 'split': return splitOut(id);
       case 'addpref': return addPreference();
     }
@@ -819,6 +822,19 @@ async function renderExecutions() {
     const b = $('[data-act="split"]', P); if (b) b.disabled = !P.querySelector('.seg:checked');
   });
 })();
+let pageData = {};
+async function directUse(id) {                     // the work's executor session, continued in pi directly (CTM lets go of it)
+  const x = (pageData[id] || {}).direct; if (!x) return;
+  if (x.busy) { toast('Its executor is working now; stop it or wait for the round to end'); return; }
+  const v = await form({title: 'Continue this work outside CTM',
+    note: 'CTM lets go of this executor session; run the command in a terminal. If you later talk to CTM about this work again, it reopens the same session file, with what you did there.',
+    extra: (box) => { box.innerHTML = `<pre class="cmd" style="white-space:pre-wrap;user-select:all">${esc(x.command)}</pre>`; },
+    fields: [{name: 'reason', label: 'Why not through CTM this time (optional; it helps improve CTM)'}], submit: 'Release and copy the command'});
+  if (v === null) return;
+  const r = await ui('release', {run: x.run, reason: v.reason});
+  if (r.error) return;
+  try { await navigator.clipboard.writeText(r.command); toast('Released; the command is copied'); } catch (e) { toast('Released; copy the command: ' + r.command); }
+}
 function focusRowIfVisible(id) { if (document.getElementById('ti-' + id)) focusRow(id); else renderTree(); }
 async function splitOut(node) {
   const segs = [...document.querySelectorAll('.seg:checked')].map((x) => x.value);
@@ -888,6 +904,17 @@ function render(it) {
     const rows_ = (it.subtasks || []).map((c) => `<div>· ${esc(c.title)} <span class="tag">${esc(ST[c.status] || c.status)}</span></div>`).join('');
     div.innerHTML = `<b>Plan of "${esc(it.title)}"</b> (authorized steps start right away; the others are proposals)${rows_}
       ${it.approved ? '<div class="meta">Approved</div>' : `<button data-approve="${it.task}">Approve these subtasks</button> <span class="meta">or edit or delete them in the tree first; you can also just say it in the conversation</span>`}`;
+  } else if (it.kind === 'interrupted') {
+    div.className += ' pending'; div.dataset.run = it.run;
+    const what = it.queued ? 'was waiting for its directory and never started' : 'was cut off before it finished';
+    const done = {continued: 'Continued', left: 'Left as it is', handled: 'Handled'}[it.resolved];
+    div.innerHTML = `<b>The execution of "${esc(it.title || it.task || '')}" ${what}</b> (CTM stopped while it was running${it.turn ? ', turn ' + it.turn : ''}).
+      <div class="meta">Its session is kept: continuing it lets the executor check what was already done and go on from there.</div>
+      <div style="margin-top:4px">${done ? `<span class="meta">${done}</span>` : `<button data-resume="${it.run}">Continue it</button> <button data-leave="${it.run}">Leave it for now</button>`}</div>`;
+  } else if (it.kind === 'failed') {
+    div.className += ' pending';
+    div.innerHTML = `<b>CTM could not handle this message</b>; nothing was sent to an executor.<div class="meta">${esc(it.error || '')}</div>
+      <div style="margin-top:4px">${it.resolved ? `<span class="meta">Sent again as turn ${esc(String(it.resolved))}</span>` : `<button data-retry="${it.turn}">Send it again</button>`}</div>`;
   } else if (it.kind === 'notice') {
     div.className += ' notice'; div.textContent = it.text;
   } else if (it.kind === 'ctmnote') {
@@ -926,8 +953,15 @@ function append(it) {
 }
 (() => {                                             // conversation events (delegated)
   $('#conv').addEventListener('click', async (e) => {
-    const t = e.target.closest('[data-reattach], [data-redirect], [data-approve], [data-dlg]'); if (!t) return;
+    const t = e.target.closest('[data-reattach], [data-redirect], [data-approve], [data-dlg], [data-resume], [data-leave], [data-retry]'); if (!t) return;
     const d = t.dataset;
+    if (d.resume || d.leave || d.retry) {
+      const box = t.parentElement; box.querySelectorAll('button').forEach((x) => x.disabled = true);
+      const r = d.resume ? await ui('resume', {run: d.resume}) : d.leave ? await ui('leave', {run: d.leave}) : await ui('retry', {turn: +d.retry});
+      if (r.error) { box.querySelectorAll('button').forEach((x) => x.disabled = false); return; }
+      box.innerHTML = `<span class="meta">${d.resume ? 'Continued' : d.leave ? 'Left as it is' : 'Sent again' + (r.turn ? ' as turn ' + r.turn : '')}</span>`;
+      await refreshTree(); return;
+    }
     if (d.reattach) {
       const node = await pick({title: `Which work the message of turn ${d.reattach} really belongs to`, note: 'Changes only where memory keeps it; nothing is run again'});
       if (node !== undefined) { await ui('reattach', {turn: +d.reattach, node}); toast(`Moved to "${titleOf(node)}"`); }

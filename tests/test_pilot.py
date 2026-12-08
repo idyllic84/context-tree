@@ -34,6 +34,7 @@ FAKE_PI = textwrap.dedent(r'''
             open(session, 'a', encoding='utf-8').write(json.dumps({'prompt': msg[:200]}, ensure_ascii=False) + '\n')
             emit({'id': cid, 'type': 'response', 'command': 'prompt', 'success': True, 'data': {'disposition': 'started'}})
             emit({'type': 'agent_start'})
+            if 'HANG' in msg: continue          # an execution that is still working when the pilot stops
             emit({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'contentIndex': 0, 'delta': 'Handled'}})
             if '--tools' not in args:
                 emit({'type': 'tool_execution_start', 'toolCallId': 'c1', 'toolName': 'write', 'args': {'path': 'out.txt', 'content': 'x'}})
@@ -172,6 +173,114 @@ def test_pilot_flow():
     print('PASS pilot_flow')
 
 
+def _pilot(tmp, sc):
+    from context_tree.pilot.app import Pilot
+    fake = os.path.join(tmp, 'fake_pi.py')
+    if not os.path.exists(fake): open(fake, 'w', encoding='utf-8').write(FAKE_PI)
+    REF.ask = DV.ask = RM.ask = sc
+    P.summarize = lambda *a, **kw: ({'done': 'did it', 'open': []}, {})
+    K.classify_stop = lambda *a, **kw: ({'type': 'report', 'action': 'report', 'why': 'done'}, {})
+    opts = dict(model='stub', light_model='stub', memory_model='stub', control_model='stub', embed=stub_embed, maintain_every=None)
+    return Pilot(os.path.join(tmp, 'pilot'), pi_command=[sys.executable, fake], ctm_options=opts, maintain_hours=1e9)
+
+
+def test_work_survives_a_stop_of_the_pilot():
+    """An execution cut off by a stop of the pilot is shown on restart and continues in its own session; memory is copied at
+    every start; the stop script can see that an executor is working."""
+    tmp = tempfile.mkdtemp(); sc = Script()
+    pilot = _pilot(tmp, sc)
+    root = pilot.root
+    assert len(list((root / 'backups').glob('ctm-*-start.sqlite'))) == 1
+    sc.q['ref'] = [{'modes': ['new'], 'entities': []}]
+    sc.q['deliver'] = [{'deliveries': [{'part': 'all', 'to': 'new', 'new': {'title': 'Long job', 'purpose': 'a long job'}}]}]
+    r = pilot.message('Run the long job HANG')
+    run = sent(str(root), r['turn'])[0]
+    wait(lambda: pilot.status()['busy'])
+    assert pilot.status()['busy'][0]['run'] == run
+    wait(lambda: pilot._session_file(run))
+    sf = pilot._session_file(run)
+    pilot.shutdown()                                   # the pilot stops while the executor works
+    p2 = _pilot(tmp, sc)
+    cut = [it for it in p2.items if it['kind'] == 'interrupted']
+    assert len(cut) == 1 and cut[0]['run'] == run and cut[0]['title'] == 'Long job' and not cut[0]['queued']
+    assert len(list((root / 'backups').glob('ctm-*-start.sqlite'))) == 2
+    out = p2.ui('resume', run=run)
+    assert out['ok'], out
+    wait(lambda: relayed(p2, r['turn']))
+    prompts = [l for l in open(sf, encoding='utf-8') if '"prompt"' in l]
+    assert len(prompts) == 2 and 'Continue. (Your previous round was cut off' in prompts[-1]    # the same session goes on
+    assert p2.ui('resume', run=run).get('ok') is False                                         # only once
+    p2.shutdown()
+    p3 = _pilot(tmp, sc)                               # handled: not shown again as open after another restart
+    assert not [it for it in p3.items if it['kind'] == 'interrupted' and not it.get('resolved')]
+    p3.shutdown()
+    # a request that was waiting for its directory (never started) is sent again as it was; old copies are pruned
+    p3 = _pilot(tmp, sc)
+    from context_tree.ctm2 import execution as X
+    p3.call(lambda: X.set_state(p3.store, run, 'waiting', at=time.time()))
+    p3._record_send(run, queued=True, turn=r['turn'], task=r['node'], readonly=False, fork_of=None, research=False, text='The queued request')
+    for i in range(16): p3.call(lambda i=i: p3._backup(f'test{i:02d}'))
+    assert len(list((root / 'backups').glob('ctm-*.sqlite'))) == 14
+    p3.shutdown()
+    p4 = _pilot(tmp, sc)
+    cut = [it for it in p4.items if it['kind'] == 'interrupted' and not it.get('resolved')]
+    assert len(cut) == 1 and cut[0]['queued']
+    assert p4.ui('resume', run=run)['ok']
+    wait(lambda: sum(1 for l in open(sf, encoding='utf-8') if 'The queued request' in l) == 1)
+    p4.shutdown()
+    print('PASS work_survives_a_stop_of_the_pilot')
+
+
+def test_a_failed_message_is_kept_and_can_be_sent_again():
+    tmp = tempfile.mkdtemp(); sc = Script()
+    pilot = _pilot(tmp, sc)
+    def boom(payload): raise RuntimeError('the model call failed')
+    sc.q['ref'] = [{'modes': ['new'], 'entities': []}]
+    sc.q['deliver'] = [boom]
+    r = pilot.message('Write the notes')
+    assert r.get('failed')
+    f = [it for it in pilot.items if it['kind'] == 'failed']
+    assert len(f) == 1 and f[0]['text'] == 'Write the notes' and 'model call failed' in f[0]['error']
+    sc.q['ref'] = [{'modes': ['new'], 'entities': []}]
+    sc.q['deliver'] = [{'deliveries': [{'part': 'all', 'to': 'new', 'new': {'title': 'Notes', 'purpose': 'write the notes'}}]}]
+    out = pilot.ui('retry', turn=r['turn'])
+    assert out['ok'] and out['turn'] > r['turn'] and out['node']
+    wait(lambda: relayed(pilot, out['turn']))
+    assert f[0]['resolved'] == out['turn'] and pilot.ui('retry', turn=r['turn']).get('ok') is False
+    pilot.shutdown()
+    print('PASS a_failed_message_is_kept_and_can_be_sent_again')
+
+
+def test_a_work_can_be_continued_outside_ctm():
+    """The work's executor session can be released and opened in pi directly; CTM reopens the same file afterwards."""
+    tmp = tempfile.mkdtemp(); sc = Script()
+    pilot = _pilot(tmp, sc)
+    sc.q['ref'] = [{'modes': ['new'], 'entities': []}]
+    sc.q['deliver'] = [{'deliveries': [{'part': 'all', 'to': 'new', 'new': {'title': 'Script', 'purpose': 'write a script'}}]}]
+    r = pilot.message('Write a script')
+    wait(lambda: relayed(pilot, r['turn']))
+    run, x = sent(str(pilot.root), r['turn'])[0], r['node']
+    sf = pilot._session_file(run)
+    page = pilot.view('page', x)
+    assert page['direct']['run'] == run and page['direct']['session_file'] == sf and not page['direct']['busy']
+    out = pilot.ui('release', run=run, reason='wanted to watch it work')
+    assert out['ok'] and out['session_file'] == sf
+    assert out['command'] == 'cd "%s"; pi --session "%s"' % (out['cwd'].replace(chr(92), '/'), sf.replace(chr(92), '/'))
+    assert run not in pilot.runs
+    ev = [json.loads(l) for l in open(pilot.root / 'events.jsonl', encoding='utf-8')]
+    assert any(e['kind'] == 'direct_use' and e['reason'] == 'wanted to watch it work' for e in ev)
+    open(sf, 'a', encoding='utf-8').write(json.dumps({'prompt': 'done by hand in pi'}) + chr(10))   # the user works in pi
+    sc.q['ref'] = [{'modes': ['continue'], 'entities': []}]
+    sc.q['deliver'] = [{'deliveries': [{'part': 'all', 'to': 'existing', 'node': x}]}]
+    r2 = pilot.message('Now add a test')
+    wait(lambda: relayed(pilot, r2['turn']))
+    assert sent(str(pilot.root), r2['turn'])[0] == run
+    lines = open(sf, encoding='utf-8').read()
+    assert lines.index('done by hand in pi') < lines.rindex('"prompt"')      # the same file goes on after the direct work
+    pilot.shutdown()
+    print('PASS a_work_can_be_continued_outside_ctm')
+
+
 def test_report_counts_corrections_and_waiting():
     """The usage report (read-only) counts page corrections by block, executor stops, raw-reply views and waiting time."""
     import json, tempfile
@@ -192,4 +301,7 @@ def test_report_counts_corrections_and_waiting():
 
 if __name__ == '__main__':
     test_pilot_flow()
+    test_work_survives_a_stop_of_the_pilot()
+    test_a_failed_message_is_kept_and_can_be_sent_again()
+    test_a_work_can_be_continued_outside_ctm()
     test_report_counts_corrections_and_waiting()

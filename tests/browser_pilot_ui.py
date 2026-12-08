@@ -111,6 +111,22 @@ with sync_playwright() as p:
     # the root row opens the global page
     pg.click('#ti-ROOT'); pg.wait_for_selector('#panel [data-act="addpref"]')
     check('root row opens the global page', True)
+    # a work with an executor session can be continued outside CTM (the dialog shows the command; Cancel releases nothing)
+    sid = next((n['id'] for n in api('/api/tree')['nodes'] if n.get('session') and not n.get('busy')), None)
+    if sid:
+        pg.evaluate(f"openPage('{sid}')"); pg.wait_for_selector('#panel [data-act="direct"]', timeout=10000)
+        pg.click('#panel [data-act="direct"]'); pg.wait_for_selector('dialog[open] pre.cmd')
+        cmd = pg.locator('dialog[open] pre.cmd').inner_text()
+        check('continue outside CTM shows the pi command', 'pi --session' in cmd, cmd[:120])
+        pg.screenshot(path=SHOTS + '8-continue-outside.png')
+        pg.click('dialog[open] [data-cancel]'); time.sleep(0.3)
+        check('cancel closes it without releasing', pg.locator('dialog[open]').count() == 0 and pg.locator('.toast').count() == 0)
+    cut = [it for it in api('/api/items')['items'] if it['kind'] == 'interrupted']
+    if cut:
+        box = pg.locator('#conv .it.pending', has_text='The execution of').last
+        box.scroll_into_view_if_needed()
+        check('an interrupted execution is shown in the conversation', box.count() == 1 and ('Continue it' in box.inner_text() or 'Continued' in box.inner_text()), box.inner_text()[:160])
+        pg.screenshot(path=SHOTS + '9-interrupted.png')
     check('no page errors', not errors, errors[:3])
     b.close()
 print(f"{sum(ok for _, ok in results)}/{len(results)} passed")

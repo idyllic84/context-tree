@@ -4,10 +4,15 @@ own threads and hand results to the worker.
 
 Records (outside Git, under the pilot directory): ctm.sqlite (CTM memory), conversation.jsonl (what the page shows),
 events.jsonl (every message, delivery, correction, executor turn, control decision, model usage and timing), sessions/
-(pi session files), logs/ (pi stderr)."""
+(pi session files), logs/ (pi stderr), sends/ (the last input sent or queued for each executor), backups/ (copies of ctm.sqlite).
+
+Work must not be lost when CTM fails: an execution cut off by a stop or crash of the pilot is shown on restart with a way to
+continue it; a message CTM could not handle stays in the conversation and can be sent again; each work's executor session can
+be released and continued in pi directly; memory is copied at every start and once a day."""
 import json
 import os
 import queue
+import sqlite3
 import threading
 import time
 from concurrent.futures import Future, TimeoutError as FutureTimeout
@@ -31,12 +36,16 @@ TREE_WAIT = 1.5   # seconds the page waits for a fresh tree before it gets the l
 RECENT_TURNS = 6
 CONTINUE_TEXT = 'Continue.'
 MILESTONE_S = 600                    # a round longer than this writes the executor's words so far into the progress
+RESUME_TEXT = ('Continue. (Your previous round was cut off before you finished: CTM stopped while you were working. '
+               'First check what was already done - files, commands, state - then go on from there.)')
+BACKUP_KEEP = 14                     # copies of ctm.sqlite kept under backups/
+BACKUP_EVERY = 24 * 3600             # seconds between copies while the pilot runs (one more at every start)
 
 
 class Pilot:
     def __init__(self, root, *, pi_command=None, ctm_options=None, maintain_hours=12.0):
         self.root = Path(root); self.root.mkdir(parents=True, exist_ok=True)
-        for d in ('sessions', 'logs', 'work', 'records'): (self.root / d).mkdir(exist_ok=True)
+        for d in ('sessions', 'logs', 'work', 'records', 'sends', 'backups'): (self.root / d).mkdir(exist_ok=True)
         self.pi_command = pi_command
         self.ctm_options = dict(ctm_options or {})
         self.maintain_hours = maintain_hours
@@ -58,14 +67,18 @@ class Pilot:
         self._events = open(self.root / 'events.jsonl', 'a', encoding='utf-8')
         self._conv = open(self.root / 'conversation.jsonl', 'a', encoding='utf-8')
         self.jobs = queue.Queue()
+        self.last_backup, self._closing = 0.0, False
         self._tree_lock = threading.Lock(); self._tree_pending = False; self._tree_fut = None; self._last_tree = None
         self._ready = threading.Event()
         threading.Thread(target=self._work, daemon=True).start()
         self._ready.wait(60)
+        threading.Thread(target=self._backup_timer, daemon=True).start()
 
     # ---- worker -------------------------------------------------------------------------------------------------------
     def _work(self):
         self.store = Store(str(self.root / 'ctm.sqlite'))
+        try: self._backup('start')
+        except Exception as e: self.record('error', where='backup', error=repr(e))
         self.vectors = VectorCache(self.root / 'vectors.sqlite')       # object names after an import: not recomputed per restart
         opts = dict(maintain_every=self.maintain_hours * 3600, answer_queries=True, use_planner=True, embed=self.vectors.embed)
         opts.update(self.ctm_options)
@@ -76,6 +89,9 @@ class Pilot:
             s = json.loads(st.read_text(encoding='utf-8'))
             self.ctm.current = s.get('current'); self.ctm.assigned = {int(k): v for k, v in (s.get('assigned') or {}).items()}
             self.selection = s.get('selection')
+        try: self._recover()
+        except Exception as e: self.record('error', where='recover', error=repr(e))
+        self.store.commit()
         self._ready.set()
         while True:
             fn, fut = self.jobs.get()
@@ -96,6 +112,94 @@ class Pilot:
 
     def later(self, fn):
         self.jobs.put((fn, None))
+
+    # ---- not losing work ----------------------------------------------------------------------------------------------
+    def _backup(self, why):
+        """A copy of CTM's memory (SQLite online backup); the last BACKUP_KEEP copies are kept. Restore: stop the pilot and
+        copy one over ctm.sqlite."""
+        d = self.root / 'backups'
+        dest = d / f"ctm-{time.strftime('%Y%m%d-%H%M%S')}-{why}.sqlite"
+        con = sqlite3.connect(str(dest))
+        try: self.store.db.backup(con)
+        finally: con.close()
+        for old in sorted(d.glob('ctm-*.sqlite'))[:-BACKUP_KEEP]:
+            try: old.unlink()
+            except OSError: pass
+        self.last_backup = time.time()
+        self.record('backup', file=dest.name, why=why)
+
+    def _backup_timer(self):
+        while not self._closing:
+            time.sleep(60)
+            if not self._closing and time.time() - self.last_backup >= BACKUP_EVERY:
+                self.last_backup = time.time()
+                self.later(lambda: self._backup('daily'))
+
+    def _sends_file(self, run_id):
+        return self.root / 'sends' / f'{run_id}.json'
+
+    def _record_send(self, run_id, **meta):
+        """The input given to an executor (or waiting for its directory), kept until the next one: what an interrupted
+        execution was doing, and what to send again when it never started."""
+        self._sends_file(run_id).write_text(json.dumps(dict(meta, at=time.time()), ensure_ascii=False), encoding='utf-8')
+
+    def _sent(self, run_id):
+        try: return json.loads(self._sends_file(run_id).read_text(encoding='utf-8'))
+        except (OSError, ValueError): return {}
+
+    def _run_task(self, run_id, meta=None):
+        if (meta or {}).get('task'): return meta['task']
+        r = self.store.db.execute("select dst from edges where src=? and rel='serves' order by at desc limit 1", (run_id,)).fetchone()
+        return r[0] if r else None
+
+    def _recover(self):
+        """Executions the pilot was running or holding when it stopped: their child processes ended with it. Each one is
+        shown in the conversation with a way to continue it or leave it; nothing is sent again by itself."""
+        at = time.time()
+        for r in self.store.items('run'):
+            d = r['data']
+            if d.get('status') != 'active': continue
+            meta = self._sent(r['id'])
+            if not (d.get('state') == 'working' or (d.get('state') == 'waiting' and meta.get('queued'))): continue
+            X.set_state(self.store, r['id'], 'interrupted', at=at)
+            task = self._run_task(r['id'], meta)
+            self.record('interrupted', run=r['id'], task=task, turn=meta.get('turn'), queued=bool(meta.get('queued')))
+            self.add_item({'kind': 'interrupted', 'run': r['id'], 'task': task, 'title': self._title(task), 'turn': meta.get('turn'),
+                           'queued': bool(meta.get('queued')), 'readonly': bool(meta.get('readonly'))})
+        latest = {it['run']: it['i'] for it in self.items if it.get('kind') == 'interrupted'}
+        for it in self.items:                        # earlier notices: continued or left since, or replaced by a newer one
+            if it.get('kind') == 'interrupted' and not it.get('resolved'):
+                if (it['i'] != latest[it['run']]
+                        or ((self.store.get(it['run']) or {}).get('data') or {}).get('state') != 'interrupted'): it['resolved'] = 'handled'
+
+    def _resume(self, run_id):
+        r = self.store.get(run_id)
+        if not r or (r['data'] or {}).get('state') != 'interrupted': return {'ok': False, 'error': 'this execution is no longer interrupted'}
+        meta = self._sent(run_id); task = self._run_task(run_id, meta)
+        if meta.get('queued') or not self._session_file(run_id):    # never started, or no session yet: send its input again
+            if not meta.get('text'): return {'ok': False, 'error': 'its input was not kept; say it again in the conversation'}
+            text = meta['text']
+        else:
+            text = RESUME_TEXT
+        turn = meta.get('turn') or max(self.turn_text or {0: ''})
+        self.record('resume', run=run_id, task=task, turn=turn, resent=text != RESUME_TEXT)
+        self._send(run_id, text, turn, task, readonly=bool(meta.get('readonly')), fork_of=meta.get('fork_of'), research=bool(meta.get('research')))
+        return {'ok': True}
+
+    def _mark(self, kind, key, value, **match):
+        for it in self.items:
+            if it.get('kind') == kind and all(it.get(k) == v for k, v in match.items()): it[key] = value
+
+    @staticmethod
+    def direct_command(cwd, session_file):
+        """How to continue a work's executor session in pi directly (PowerShell and POSIX shells both accept it)."""
+        fwd = lambda x: (x or '').replace(chr(92), '/')
+        return f'cd "{fwd(cwd)}"; pi --session "{fwd(session_file)}"'
+
+    def status(self):
+        """For stop and restart scripts: executors working now (read without the worker thread)."""
+        busy = [{'run': rid, 'task': getattr(s, 'task', None)} for rid, s in list(self.runs.items()) if s.alive and s.busy]
+        return {'busy': busy, 'queued': len(self.queued)}
 
     def _save_state(self):
         (self.root / 'ctm-state.json').write_text(json.dumps({'current': self.ctm.current, 'selection': self.selection,
@@ -149,9 +253,12 @@ class Pilot:
         turn, at = self._next_turn(), time.time()
         self.turn_text[turn] = text
         self.add_item({'kind': 'user', 'turn': turn, 'text': text, 'selection': self.selection})
-        self._observe_outside_changes(at)
-        maint = self.ctm.maybe_maintain(at - 1e-3)
-        if maint: self._after_maintenance(maint, at)
+        try: self._observe_outside_changes(at)
+        except Exception as e: self.record('error', where='outside_changes', error=repr(e))
+        try:                                          # tidying the tree must not cost the user's message
+            maint = self.ctm.maybe_maintain(at - 1e-3)
+            if maint: self._after_maintenance(maint, at)
+        except Exception as e: self.record('error', where='maintenance', error=repr(e))
         u0, t0 = len(MD.USAGE), time.time()
         sel = self.selection if self.selection in self.ctm.tree.nodes else None
         self.selection = None
@@ -160,9 +267,20 @@ class Pilot:
         def after_dispatch(d):                        # executors start before the memory call (concept 5.1: memory after dispatch)
             info['dispatch_s'] = round(time.time() - t0, 1)
             self._delivered(turn, text, at, d, info)
+            info['delivered'] = True
 
-        res = self.ctm.on_message(turn, at, text, recent=self._recent(turn), previous_reply=self.last_reply, working_dir='',
-                                   ui_selection=sel, after_dispatch=after_dispatch)
+        try:
+            res = self.ctm.on_message(turn, at, text, recent=self._recent(turn), previous_reply=self.last_reply, working_dir='',
+                                       ui_selection=sel, after_dispatch=after_dispatch)
+        except Exception as e:                        # the message stays; if nothing was sent yet, it can be sent again
+            self.record('message_failed', turn=turn, delivered=bool(info.get('delivered')), error=repr(e))
+            if info.get('delivered'):
+                self.add_item({'kind': 'notice', 'turn': turn, 'text': f'Delivered, but CTM failed while recording this message in memory ({e}). '
+                                                                       'The work goes on; memory may miss what this message said.'})
+            else:
+                self.add_item({'kind': 'failed', 'turn': turn, 'text': text, 'error': str(e)[:300]})
+            self._save_state(); self.publish({'type': 'tree'})
+            return {'turn': turn, 'node': info.get('node'), 'failed': not info.get('delivered')}
         if 'dispatch_s' not in info:
             self._delivered(turn, text, at, {k: res.get(k) for k in ('node', 'dispatches', 'queries', 'controls')}, info)
         for pl in res.get('planned') or []:            # the planner's subtasks: proposals the user approves (authorized ones already run)
@@ -287,7 +405,9 @@ class Pilot:
         modifies = not (readonly or research)          # research executors only read the project
         cwd = self._cwd(task)
         other = self._busy_in(cwd, exclude=run_id) if modifies else None
+        meta = dict(turn=turn, task=task, readonly=readonly, fork_of=fork_of, research=research, text=text)
         if other:                                      # another executor is changing the same directory: wait for its round
+            self._record_send(run_id, queued=True, **meta)
             self.queued.append({'run_id': run_id, 'text': text, 'turn': turn, 'task': task, 'readonly': readonly, 'fork_of': fork_of,
                                 'research': research, 'cwd': cwd})
             self.record('queued', run=run_id, task=task, turn=turn, behind=other.run_id, cwd=cwd)
@@ -304,6 +424,7 @@ class Pilot:
                              on_event=self._on_event, on_settled=self._on_settled, on_dialog=self._on_dialog, on_exit=self._on_exit)
             sess.run_id, sess.task, sess.cwd, sess.modifies = run_id, task, cwd, modifies
             self.runs[run_id] = sess
+        self._record_send(run_id, queued=False, **meta)
         self.activity[run_id] = {'task': task, 'tool': None, 't': time.time()}
         if not sess.busy: sess.started_at = time.time(); self.milestone_at.pop(run_id, None)
         if modifies: self.dir_activity[MS.wd_key(cwd)] = (time.time() + 1e9, run_id)     # working now: until it settles
@@ -519,6 +640,33 @@ class Pilot:
                 if run: self._abort(run['id'])
         elif op == 'stop':
             self._abort(kw['run'])
+        elif op == 'resume':                         # continue an execution cut off when the pilot stopped
+            out = self._resume(kw['run'])
+            if out.get('ok'): self._mark('interrupted', 'resolved', 'continued', run=kw['run'])
+        elif op == 'leave':                          # leave it as it is: the work stays, nothing is sent
+            if ((self.store.get(kw['run']) or {}).get('data') or {}).get('state') == 'interrupted':
+                X.set_state(self.store, kw['run'], 'idle', at=at)
+            self._mark('interrupted', 'resolved', 'left', run=kw['run'])
+        elif op == 'retry':                          # send a message CTM could not handle again (as a new turn)
+            it = next((x for x in self.items if x.get('kind') == 'failed' and x.get('turn') == int(kw['turn']) and not x.get('resolved')), None)
+            if not it: return {'ok': False, 'error': 'nothing to send again'}
+            r = self._message(it['text'])
+            it['resolved'] = r.get('turn')
+            out.update(r)
+        elif op == 'release':                        # continue this work's session in pi directly: CTM lets go of the process
+            sess = self.runs.get(kw['run'])
+            if sess and sess.alive and sess.busy:
+                return {'ok': False, 'error': 'its executor is working now; stop it or wait for the round to end'}
+            if sess:
+                try: sess.close()
+                except Exception: pass
+                self.runs.pop(kw['run'], None)
+            sf = self._session_file(kw['run'])
+            if not sf: return {'ok': False, 'error': 'this execution has no session file'}
+            task = self._run_task(kw['run'])
+            cwd = self._cwd(task) if task else ''
+            out.update(session_file=sf, cwd=cwd, command=self.direct_command(cwd, sf))
+            self.record('direct_use', run=kw['run'], task=task, reason=kw.get('reason') or '')
         elif op == 'reattach':                       # this message belongs to another work (memory only)
             self._reattach(int(kw['turn']), node, at)
         elif op == 'redirect':                       # deliver this message to another work instead
@@ -677,6 +825,13 @@ class Pilot:
             ids = {x for v in rel.values() for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)}
             p['titles'] = {x: self._title(x) for x in ids}
             p['status_history'] = [{'at': e['at'], 'kind': e['kind'], 'data': e['data']} for e in p.get('status_history') or []][-20:]
+            run = X.active_run(st, ident)
+            sf = (run['data'].get('session_file') if run else None) or ''
+            if sf:
+                sess = self.runs.get(run['id'])
+                wd = self.ctm.tree.nodes[ident].working_dir or ''
+                p['direct'] = {'run': run['id'], 'session_file': sf, 'cwd': wd, 'command': self.direct_command(wd, sf),
+                               'busy': bool(sess and sess.alive and sess.busy), 'state': run['data'].get('state')}
             return p
         if kind == 'doc':
             return V.document_page(st, ident) if st.get(ident) else {'error': 'no such document'}
@@ -694,6 +849,7 @@ class Pilot:
         return {'error': 'unknown view'}
 
     def shutdown(self):
+        self._closing = True
         for s in list(self.runs.values()):
             try: s.close()
             except Exception: pass

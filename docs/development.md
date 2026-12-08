@@ -45,7 +45,26 @@ python -m context_tree --root <CTM directory> [--port 8765] [--open]
 ```
 
 The CTM directory holds the runtime data: `ctm.sqlite` (memory), `vectors.sqlite`, `ctm-state.json`, `conversation.jsonl`, `events.jsonl`,
-`sessions/` (executor pi sessions), `logs/`, `records/`, `behavior/`, `work/`. Executors and other subprocesses start without windows.
+`sessions/` (executor pi sessions), `logs/`, `records/`, `behavior/`, `work/`, `sends/` (the last input of each executor), `backups/`.
+Executors and other subprocesses start without windows.
+
+## Not losing work
+
+The work itself does not live in CTM: each executor is an ordinary pi session (`sessions/`), and changes are in their repositories.
+When CTM stops or fails, the pilot keeps the work going:
+
+- **An execution cut off by a stop or crash** (its pi process ends with the pilot) is shown in the conversation after the restart,
+  with *Continue it* (the same session resumes and checks what was already done) and *Leave it for now*. A request that was waiting
+  for its working directory and never started is sent again as it was. Nothing is sent again by itself.
+- **A message CTM could not handle** stays in the conversation with *Send it again*; nothing was sent to an executor. If the failure
+  came after the message was delivered, the work goes on and a notice says memory may miss what the message said.
+- **Continue outside CTM**: the page of a work offers *Continue outside CTM…*, which lets go of the work's executor process and copies
+  `cd "<working directory>"; pi --session "<session file>"`. When CTM is asked about the work again, it reopens the same session file,
+  including what was done directly. The optional reason is recorded (`direct_use` in `events.jsonl`) for the usage report.
+- **Backups of memory**: `ctm.sqlite` is copied to `backups/` at every start and once a day; the last 14 copies are kept. To restore,
+  stop the pilot and copy one over `ctm.sqlite`.
+- **Before stopping or restarting**, check `GET /api/status`: it lists the executors working now. Stopping cuts their round off;
+  it can be continued after the restart, but the round's work in progress is redone.
 
 ## History import
 
