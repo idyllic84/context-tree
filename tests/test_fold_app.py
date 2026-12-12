@@ -80,6 +80,9 @@ def test_app_with_pi_subs():
     app2.op('undo', fact=fid)
     assert not app2.call(lambda: app2.mem.rules())
     app2.shutdown()
+    from context_tree.fold.report import report
+    rep = report(root)                                     # timing, model use and corrections from the events log
+    assert 'messages: 3 (failed 1)' in rep and 'a message handled again after a failure' in rep and 'a sub conversation taken to pi directly' in rep, rep
     print('PASS app_with_pi_subs')
 
 

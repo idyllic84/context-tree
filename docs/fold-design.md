@@ -152,15 +152,40 @@ a question about the rule, an unrelated new work, back to the first): all five h
 5.6-9.0 s, the work 12-24 s; the rule was pinned (object scope) and reached the reused sub conversation with its next input,
 together with what was said about the other work in between; the question was answered from the record without an agent.
 
+## 8a. Decisions carried over from ctm2
+
+Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured
+in this design):
+
+| From ctm2 | Basis there | Here |
+|---|---|---|
+| New executors get the recent conversation in original text and the nearest sibling's latest exchanges | Block 4: what new executors lacked came from siblings and other works, none from the same work; block D: a request often builds on what was just done elsewhere | A new sub conversation's input has the latest turns of the main conversation and the latest entries of the most recently active sibling |
+| Numbered items waiting for the user; a short reply answers one of them | Pending items and displays (11-20) | Assign sees what each work is waiting for the user to answer |
+| A question memory cannot answer goes to a read-only execution | Queries (5.3) | An answer not found in the record starts a read-only look |
+| An agent's question that the user's words already settle is answered for them; irreversible actions need the user's explicit words | Control layer (block E) | A `proxy` judgment before the user is asked |
+| Progress summary V4 (uses, costs of wrong and missing entries, traced or self-reported) and the control layer's stop kinds | Progress V4 adopted after the English check; control V2 | The fold prompt; the tool calls of the round reach it |
+| Constraint or guidance ("would the user call it a mistake?"); the thing to be done this time and one-message limits are not rules | Memory V6; the pilot trial where "this time" became a lasting object rule | The rules prompt |
+| Working directory: from the message, the parent, then the work it builds on | 11-11 | A new branch's working directory |
+| Timing, model use and every correction recorded; a usage report | Goal 6 (measurable cost), the pilot's report | `events.jsonl` and `python -m context_tree.fold.report --root <directory>` |
+| Documents keep verified and unverified apart | Working agreement | The working agreement |
+
+Already the same: dispatch before memory writes; one modifier per working directory; no overall length budget (resolution by
+distance); models chosen per role; replies give what later work needs; rules quoted in the user's words, withdrawal as a negation
+that replaces; executor reports never replace the user's words; recovery, backups and release for pi.
+
+Not carried over yet: `ctm.md` and annotation proposals (here object rules reach agents in their input); documents and behaviour
+guidance; structure maintenance (Goals, parents, merge proposals); milestones of long rounds; external changes; the planner.
+
 ## 9. Implementation and status
 
 | Module | What it does |
 |---|---|
 | `memory.py` | The record (entries) and the index (facts) in SQLite, both append-only; current and as-of reads; undo (`retract`) and undoing an undo; branches, assignments, rules, folds, sub conversations |
 | `views.py` | Outline (L0 for all, L1 near the focus), a branch unfolded (latest returns in full, earlier ones as folds), pinned rules (object rules only where the work mentions the object), recent conversation; the input of a new sub conversation and what a reused one receives (the words, the whole rule set when it changed, corrections, what was said elsewhere since) |
-| `judge.py` | The four judgments: assign, answer, rules, fold |
+| `judge.py` | The judgments: assign, answer, rules, fold, proxy (answer an agent's question from the user's words) |
 | `flow.py` | A user message (recorded first, then handled, so a failed handling can be repeated), a return (folded, relayed or continued), corrections (move, undo) |
 | `runtime.py` | Sub conversations as pi RPC sessions; one modifying sub conversation per working directory |
+| `report.py` | The usage report from `events.jsonl`: waiting time, model use per role, corrections by kind, questions answered for the user, where the user went around CTM |
 | `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: conversation, works, a work's page with rules, history (folded replies open on click), sub conversations (continue in pi directly), how the work was organized (undo) |
 
 Run: `python -m context_tree.fold --root <directory> [--port 8766] [--open]` (the directory is private: keep it outside Git).

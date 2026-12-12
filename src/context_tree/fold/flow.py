@@ -13,6 +13,7 @@ from . import views as V
 from .memory import Memory
 
 CONTINUE = 'Continue.'
+PROXY_HEAD = "(CTM's answer, from what the user said before) "
 MAX_CONTINUES = 3          # automatic continues in a row without the user; then the user is told
 ACTIVE = ('new', 'working', 'waiting', 'idle', 'interrupted')
 MODELS = {'assign': 'gemini-4-argon', 'fold': 'gemini-4-argon', 'rules': 'gemini-3.8-flash', 'answer': 'gemini-3.8-flash'}   # as measured for ctm2's delivery, progress, memory and query roles
@@ -39,6 +40,7 @@ class Fold:
         bs = m.branches()
         focus = [x for x in [selection, self.current] if x in bs]
         payload = {'works': V.outline(m, focus, now=at), 'recent conversation': V.recent(m, before=eid),
+                   'waiting for the user to answer': V.waiting(m),
                    'selected work': V.card(m, selection, now=at) if selection in bs else None, 'new message': text}
         out, _ = J.assign(payload, model=self.models['assign'], prompt=self.assign_prompt)
         parts = [p for p in (out.get('parts') or []) if isinstance(p, dict)] or [{'text': 'all', 'to': 'ctm', 'do': 'answer'}]
@@ -75,6 +77,7 @@ class Fold:
             parent = n.get('parent') if n.get('parent') in m.branches() else None
             wd = n.get('working_dir') or ((m.branch(parent) or {}).get('working_dir') if parent else '') or ''
             uses = [b for b in (n.get('builds_on') or []) if b in m.branches()]    # works whose results it starts from
+            wd = wd or next(((m.branch(u) or {}).get('working_dir') for u in uses if (m.branch(u) or {}).get('working_dir')), '')
             return m.set_branch(None, source='ctm', at=at, title=n.get('title') or 'New work', purpose=n.get('purpose') or '',
                                 parent=parent, working_dir=wd, status='open', builds_on=uses)
         return None
@@ -82,7 +85,7 @@ class Fold:
     def _say(self, text, *, at, branch=None, ask=False, **meta):
         e = self.mem.add_entry('ctm', text, at=at, branch=branch, ask=ask, **meta)
         if branch: self.mem.assign(e, branch, source='ctm', at=at)
-        return {'say': text, 'entry': e, 'branch': branch, 'ask': ask}
+        return dict(meta, say=text, entry=e, branch=branch, ask=ask)
 
     def _dispatch(self, bid, words, eid, *, fresh=False, readonly=False, at):
         m = self.mem
@@ -107,7 +110,7 @@ class Fold:
         if not readonly and b.get('status') in ('open', 'waiting', 'reported done', 'paused'):
             m.set_branch(bid, source='ctm', at=at, status='working')
         how = 'a read-only look' if readonly else 'its sub conversation continues' if not new else 'a new sub conversation'
-        return dict(self._say(f"→ {bid} \"{b.get('title', '')}\" ({how})", at=at, route=True), sub=sid, new=new, readonly=readonly)
+        return dict(self._say(f"→ {bid} \"{b.get('title', '')}\" ({how})", at=at, route=True), branch=bid, sub=sid, new=new, readonly=readonly)
 
     def _control(self, bid, do, at):
         for s in self.mem.subs(bid):
@@ -123,7 +126,11 @@ class Fold:
                    'rules in force': V.pinned(m, about[0] if about else None) or '(none)',
                    'recent conversation': V.recent(m)}
         out, _ = J.answer(payload, model=self.models['answer'])
-        return self._say(out.get('answer') or '(no answer)', at=at, answer=True, found=bool(out.get('found')), about=about)
+        said = self._say(out.get('answer') or '(no answer)', at=at, answer=True, found=bool(out.get('found')), about=about)
+        if not out.get('found') and about:          # not in the record: a read-only look at the project (ctm2 queries)
+            e = m.entries(kinds=('user',), newest=True, limit=1)[0]['id']
+            said['look'] = self._dispatch(about[0], question, e, readonly=True, at=at)
+        return said
 
     # ---- pinned rules ---------------------------------------------------------------------------------------------------
     def pin_rules(self, eid, *, at=None):
@@ -153,7 +160,7 @@ class Fold:
         return made
 
     # ---- a sub conversation returns ---------------------------------------------------------------------------------------
-    def on_return(self, sid, reply, *, files=(), at=None):
+    def on_return(self, sid, reply, *, files=(), tools=(), at=None):
         m, at = self.mem, at or self.clock()
         s = m.sub(sid) or {}
         bid = s.get('branch')
@@ -162,7 +169,8 @@ class Fold:
         last = (m.entries(kinds=('dispatch',), newest=True, limit=50) or [])
         asked = next((d.get('words') for d in last if d.get('sub') == sid), '')
         payload = {'work': V.card(m, bid, now=at), 'rules in force': V.pinned(m, bid) or '(none)',
-                   'what the user asked': asked, 'reply': reply, 'files changed': list(files)}
+                   'what the user asked': asked, 'reply': reply, 'files changed': list(files),
+                   'tool calls (the record of what the agent actually ran)': list(tools)[:60]}
         out, _ = J.fold(payload, model=self.models['fold'])
         kind = out.get('kind') or 'progress'
         m.add_fact('fold', rid, {k: out.get(k) for k in ('done', 'changed', 'verified', 'open', 'failed', 'findings', 'kind')}, source='ctm', at=at)
@@ -173,6 +181,17 @@ class Fold:
             m.set_sub(sid, at=at, state='working', continues=(s.get('continues') or 0) + 1)
             m.commit()
             return {'return': rid, 'continued': True, 'kind': kind}
+        if kind in ('question', 'decision') and not s.get('readonly'):
+            proxy = self._proxy(bid, out, at)
+            if proxy:
+                did = m.add_entry('dispatch', proxy, at=at, sub=sid, branch=bid, words=proxy, proxy=True)
+                m.assign(did, bid, source='ctm', at=at)
+                self.subs.send(sid, proxy, new=False, cwd=(m.branch(bid) or {}).get('working_dir') or None, readonly=False)
+                m.set_sub(sid, at=at, state='working', continues=0)
+                say = self._say(f"The agent of {bid} asked; I answered from what you said before: {proxy[len(PROXY_HEAD):]}", at=at,
+                                branch=bid, relay=True, fold_kind='answered for you', about_entry=rid)
+                m.commit()
+                return {'return': rid, 'continued': True, 'kind': kind, 'proxy': say}
         waiting = kind in ('question', 'decision', 'blocked')
         m.set_sub(sid, at=at, state='waiting' if waiting else 'idle', continues=0)
         if not s.get('readonly'):
@@ -180,6 +199,15 @@ class Fold:
         say = self._say(out.get('relay') or out.get('done') or '(the sub conversation returned)', at=at, branch=bid, relay=True, fold_kind=kind, about_entry=rid)
         m.commit()
         return {'return': rid, 'continued': False, 'kind': kind, 'relay': say}
+
+    def _proxy(self, bid, fold, at):
+        """The agent asks something the user's own words already settle: answer it for them; otherwise None (the user is asked)."""
+        m = self.mem
+        payload = {'the agent asks': fold.get('relay') or '; '.join(fold.get('open') or []),
+                   'the work': V.card(m, bid, now=at), 'its history': V.unfolded(m, bid),
+                   'rules in force': V.pinned(m, bid) or '(none)'}
+        out, _ = J.proxy(payload, model=self.models['answer'])
+        return PROXY_HEAD + out['answer'] if out.get('settled') and out.get('answer') else None
 
     # ---- corrections ------------------------------------------------------------------------------------------------------
     def move(self, entry, branch, *, part=None, resend=True, at=None):

@@ -13,6 +13,8 @@ import time
 from concurrent.futures import Future
 from pathlib import Path
 
+from context_tree.ctm2 import model as MD
+
 from . import views as V
 from .flow import Fold
 from .memory import Memory
@@ -34,6 +36,7 @@ class FoldApp:
         (self.root / 'backups').mkdir(exist_ok=True)
         self.mem = Memory(str(self.root / 'fold.sqlite'))
         self.subscribers, self.jobs, self.closing, self.last_backup = [], queue.Queue(), False, 0.0
+        self._events = open(self.root / 'events.jsonl', 'a', encoding='utf-8')   # timing, model use and corrections (report.py)
         self._backup('start')
         self.subs = subs or PiSubs(self.root, session_file=lambda sid: (self.mem.sub(sid) or {}).get('session_file'),
                                    on_return=lambda *a: self.later(lambda: self._returned(*a)),
@@ -64,6 +67,14 @@ class FoldApp:
 
     def later(self, fn):
         self.jobs.put((fn, None))
+
+    def record(self, kind, **data):
+        self._events.write(json.dumps({'t': time.time(), 'kind': kind, **data}, ensure_ascii=False) + '\n'); self._events.flush()
+
+    @staticmethod
+    def _usage(u0):
+        return [{'role': x['role'], 'model': x.get('model'), 'in': (x['usage'] or {}).get('prompt_tokens'),
+                 'out': (x['usage'] or {}).get('completion_tokens'), 's': x.get('seconds')} for x in MD.USAGE[u0:]]
 
     def publish(self, ev):
         for q in list(self.subscribers):
@@ -100,13 +111,16 @@ class FoldApp:
                                            f"(CTM stopped while it was working).", note='interrupted', sub=s['id'], branch=s.get('branch'))
         self.mem.commit()
 
-    def _returned(self, sid, reply, files, aborted):
+    def _returned(self, sid, reply, files, aborted, tools=()):
         s = self.mem.sub(sid) or {}
         if aborted:
             self.mem.set_sub(sid, state='idle')
             self.mem.add_entry('note', f"The sub conversation of {s.get('branch')} stopped.", note='stopped', sub=sid, branch=s.get('branch'))
             return
-        self.flow.on_return(sid, reply, files=files)
+        u0, t0 = len(MD.USAGE), time.time()
+        r = self.flow.on_return(sid, reply, files=files, tools=tools)
+        self.record('return', sub=sid, branch=s.get('branch'), kind=r.get('kind'), continued=r.get('continued'), proxy=bool(r.get('proxy')),
+                    chars=len(reply), seconds=round(time.time() - t0, 1), usage=self._usage(u0))
         self._save()
 
     def _exited(self, sid, code):
@@ -121,13 +135,21 @@ class FoldApp:
         return self.call(lambda: self._message(text, selection))
 
     def _message(self, text, selection):
+        u0, t0 = len(MD.USAGE), time.time()
         try:
             r = self.flow.on_message(text, selection=selection, pin_rules=False)
         except Exception as e:
             eid = self.mem.entries(kinds=('user',), newest=True, limit=1)[0]['id']
             self.mem.add_entry('note', f'CTM could not handle this message ({e}); nothing was sent.', note='failed', entry=eid)
+            self.record('message', entry=eid, failed=True, error=repr(e), seconds=round(time.time() - t0, 1), usage=self._usage(u0))
             return {'entry': eid, 'failed': True}
-        self.later(lambda: self.flow.pin_rules(r['entry']))
+        self.record('message', entry=r['entry'], selection=selection, seconds=round(time.time() - t0, 1), usage=self._usage(u0),
+                    parts=[{k: p.get(k) for k in ('branch', 'sub', 'new', 'readonly', 'ask', 'answer', 'found')} for p in r['parts']])
+        def rules():
+            u1 = len(MD.USAGE)
+            made = self.flow.pin_rules(r['entry'])
+            self.record('rules', entry=r['entry'], pinned=made, usage=self._usage(u1))
+        self.later(rules)
         self._save()
         return {'entry': r['entry'], 'parts': r['parts']}
 
@@ -136,6 +158,11 @@ class FoldApp:
         return self.call(lambda: self._op(name, **kw))
 
     def _op(self, name, **kw):
+        out = self._op1(name, **kw)
+        self.record('op', op=name, args={k: v for k, v in kw.items() if k != 'title'}, ok=not (isinstance(out, dict) and out.get('error')))
+        return out
+
+    def _op1(self, name, **kw):
         m, f = self.mem, self.flow
         if name == 'move':                           # this message (or part) belongs to another work
             return f.move(int(kw['entry']), kw.get('branch') or None, part=kw.get('part') or None, resend=kw.get('resend', True))
@@ -234,4 +261,6 @@ class FoldApp:
         try: self.subs.close()
         except Exception: pass
         try: self.call(lambda: self.mem.commit(), timeout=30)
+        except Exception: pass
+        try: self._events.close()
         except Exception: pass

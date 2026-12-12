@@ -72,6 +72,7 @@ A second implementation under construction ([fold-design.md](fold-design.md)): o
 
 ```sh
 python -m context_tree.fold --root <directory> [--port 8766] [--open]
+python -m context_tree.fold.report --root <directory>      # waiting time, model use, corrections by kind
 ```
 
 ## History import

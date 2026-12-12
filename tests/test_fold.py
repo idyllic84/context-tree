@@ -196,8 +196,49 @@ def test_fresh_sub_gets_folded_history_and_pinned_rules():
     print('PASS fresh_sub_gets_folded_history_and_pinned_rules')
 
 
+def test_lessons_from_ctm2():
+    """Applied from ctm2: new sub conversations get the recent conversation and the nearest sibling; assign sees what waits
+    for the user; an answer not in the record becomes a read-only look; an agent's question the user's words settle is answered
+    for them; a new work inherits the working directory of the work it builds on; tool calls reach the fold."""
+    f, sc, subs = setup(); m = f.mem
+    say(f, sc, 'Set up the CI pipeline', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'CI', 'working_dir': 'D:/ci'}}])
+    s1 = subs.sent[-1]['sid']
+    sc.q['proxy'] = [{'settled': False}]
+    ret(f, sc, s1, 'Which runner image should I use?', kind='question', relay='1. Which runner image?')
+    say(f, sc, 'Write the deploy docs', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Deploy docs', 'builds_on': ['B1']}}])
+    t = subs.sent[-1]['text']
+    assert m.branch('B2')['working_dir'] == 'D:/ci'                                           # inherited from the work it builds on
+    assert 'The latest turns of the conversation' in t and 'Set up the CI pipeline' in t
+    # assign sees what is waiting for the user
+    sc.q['assign'] = [lambda p: {'parts': [{'text': 'all', 'to': 'B1', 'do': 'send'}]} if 'Which runner image' in p['waiting for the user to answer'] else {}]
+    sc.q['rules'] = [{'pins': []}]
+    f.on_message('1: ubuntu-24.04')
+    assert subs.sent[-1]['sid'] == s1 and 'ubuntu-24.04' in subs.sent[-1]['text']
+    # a new work next to the CI work gets the CI work's latest entries (the nearest sibling)
+    say(f, sc, 'Add a lint job config', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Lint'}}])
+    assert 'The work done just before' in subs.sent[-1]['text'] and 'ubuntu-24.04' in subs.sent[-1]['text']
+    # the agent asks what the user already said: answered for them, the agent goes on
+    sc.q['proxy'] = [lambda p: {'settled': True, 'answer': 'ubuntu-24.04, as you said in #8'} if 'ubuntu' in p['its history'] else {'settled': False}]
+    out = ret(f, sc, s1, 'Use ubuntu-24.04 for the deploy runner too?', kind='question', relay='1. Same image for deploy?')
+    assert out['continued'] and out['proxy'] and subs.sent[-1]['sid'] == s1 and subs.sent[-1]['text'].startswith("(CTM's answer")
+    # not settled by the user's words: the user is asked
+    sc.q['proxy'] = [{'settled': False, 'answer': 'probably yes'}]
+    out = ret(f, sc, s1, 'Shall I push to main?', kind='decision', relay='1. Push to main?')
+    assert not out['continued'] and m.branch('B1')['status'] == 'waiting'
+    # an answer not in the record: a read-only look at the project
+    sc.q['answer'] = [{'answer': 'Not recorded; I will look.', 'found': False}]
+    r = say(f, sc, 'Which Python version does CI use now?', [{'text': 'all', 'to': 'ctm', 'do': 'answer', 'about': ['B1']}])
+    assert r['parts'][0]['look']['readonly'] and subs.sent[-1]['readonly'] and subs.sent[-1]['new']
+    # the tool calls reach the fold
+    sc.q['fold'] = [lambda p: {'done': 'ok', 'kind': 'completed', 'verified': 'traced' if any('pytest' in c for c in p['tool calls (the record of what the agent actually ran)']) else 'self-reported'}]
+    out = f.on_return(subs.sent[-3]['sid'], 'Lint job added; tests pass', tools=['bash pytest -q (ok)'])
+    assert m.fold(out['return'])['verified'] == 'traced'
+    print('PASS lessons_from_ctm2')
+
+
 if __name__ == '__main__':
     test_record_and_index()
     test_flow_send_fold_continue_and_rules()
     test_interleaving_move_undo_answer_look()
     test_fresh_sub_gets_folded_history_and_pinned_rules()
+    test_lessons_from_ctm2()

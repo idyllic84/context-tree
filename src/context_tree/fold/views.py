@@ -126,6 +126,7 @@ def recent(mem, n=RECENT_TURNS, before=None):
 
 
 BUILDS_ON_ENTRIES = 12   # the latest entries of a work a new one builds on (earlier returns folded)
+NEAREST_ENTRIES = 4      # the latest entries of the most recently active sibling (ctm2 block 4: what new executors missed came from siblings)
 
 
 def recent_of(mem, bid, n=BUILDS_ON_ENTRIES):
@@ -139,6 +140,17 @@ def recent_of(mem, bid, n=BUILDS_ON_ENTRIES):
     return NL.join(out[-n:])
 
 
+def waiting(mem):
+    """What the user has been asked and not yet answered, per work: a short reply ("1 yes", "go ahead") answers one of these."""
+    out = []
+    for bid, b in mem.branches().items():
+        f = latest_fold(mem, bid) or {}
+        if f.get('kind') not in ('question', 'decision', 'blocked') and b.get('status') != 'waiting': continue
+        asked = next((e for e in mem.entries(kinds=('ctm',), newest=True, limit=200) if e.get('branch') == bid and e.get('relay')), None)
+        out.append(f"{bid} {b.get('title', '')}: {(asked or {}).get('text') or '; '.join(f.get('open') or []) or f.get('done', '')}")
+    return NL.join(out) or '(nothing)'
+
+
 def path_text(mem, bid):
     return ' / '.join((mem.branch(x) or {}).get('title', x) for x in reversed(mem.path(bid)))
 
@@ -148,7 +160,7 @@ WORKING_AGREEMENT = '''## Working agreement
 - The rules below are authoritative; earlier statements in this work's history may have been replaced. When the user's words this time differ from an earlier rule, the words this time win: follow them and say so in your reply.
 - Do only what the user's words ask: no deliverables, steps or obligations of your own; what you think is needed goes into the open items of your reply.
 - When information is missing, look in this context and in the files first; the scene may have changed since, so trust what you actually read.
-- Keep the reply brief and complete, because it is all that is kept of your work: what you did; which files changed; how it was verified (with traces, or inferred); what you found that later work will need (locations, environment, how things work); open questions; what the user needs to decide. Put long content into documents and give their paths.'''
+- Keep the reply brief and complete, because it is all that is kept of your work: what you did; which files changed; how it was verified (with traces, or inferred); what you found that later work will need (locations, environment, how things work); open questions; what the user needs to decide. Put long content into documents and give their paths; in documents keep verified and unverified statements apart, with the grounds of the verified ones.'''
 
 
 def sub_input_new(mem, bid, words, *, readonly=False):
@@ -164,6 +176,10 @@ def sub_input_new(mem, bid, words, *, readonly=False):
              *(["## Works this one builds on (their latest; their rules do not apply here unless listed above)",
                 NL.join(card(mem, u) + NL + recent_of(mem, u) for u in b.get('builds_on') or [] if mem.branch(u))] if b.get('builds_on') else []),
              '## Works around it (their rules do not apply here)', NL.join(card(mem, s) for s in sibs) or '- (none)',
+             *(['## The work done just before, next to this one (its latest; the user often goes on from it)', recent_of(mem, sibs[0], NEAREST_ENTRIES)]
+               if sibs and sibs[0] not in (b.get('builds_on') or []) else []),
+             '## The latest turns of the conversation (original text; they may belong to other works - only to understand the words below)',
+             recent(mem),
              "## The user's words this time", words]
     return NL.join(parts)
 

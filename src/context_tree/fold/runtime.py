@@ -9,7 +9,7 @@ from context_tree.pilot.pi_rpc import PiSession
 
 class PiSubs:
     def __init__(self, root, *, session_file, on_return, on_exit=None, pi_command=None):
-        """session_file(sid) -> the sub conversation's session file or None; on_return(sid, reply, files, aborted) and
+        """session_file(sid) -> the sub conversation's session file or None; on_return(sid, reply, files, aborted, tool_calls) and
         on_exit(sid, code) are called from pi's reader threads."""
         self.root = Path(root)
         for d in ('sessions', 'logs', 'work'): (self.root / d).mkdir(parents=True, exist_ok=True)
@@ -51,8 +51,11 @@ class PiSubs:
         return {'cwd': cwd, 'session_file': st.get('sessionFile') or sess.session_file}
 
     def _settled(self, sess, r):
-        files = sorted({t['path'] for t in r.get('tools') or [] if t.get('path') and t.get('name') in ('edit', 'write', 'Edit', 'Write')})
-        self.on_return(sess.sid, r.get('reply') or '', files, bool(r.get('aborted')))
+        tools = r.get('tools') or []
+        files = sorted({t['path'] for t in tools if t.get('path') and t.get('name') in ('edit', 'write', 'Edit', 'Write')})
+        calls = [f"{t.get('name')} {t.get('path') or str((t.get('args') or {}).get('command') or '')[:160]}"
+                 f"{'' if t.get('success') is None else ' (ok)' if t.get('success') else ' (failed)'}" for t in tools]
+        self.on_return(sess.sid, r.get('reply') or '', files, bool(r.get('aborted')), calls)
         self._drain(sess.cwd)
 
     def _exited(self, sess, code):
