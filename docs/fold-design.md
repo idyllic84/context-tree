@@ -152,6 +152,35 @@ a question about the rule, an unrelated new work, back to the first): all five h
 5.6-9.0 s, the work 12-24 s; the rule was pinned (object scope) and reached the reused sub conversation with its next input,
 together with what was said about the other work in between; the question was answered from the record without an agent.
 
+### Head to head with ctm2 (2026-11-26)
+
+Four windows used by neither design before (30 messages each, 118 messages; two dropped: one harness error, one ctm2 memory call
+that failed on malformed model output), the same start (ctm2's memory cut at the window's start; CTM-Fold's index built from it,
+with the whole earlier record), both systems as they are, the reply actually given as the agent's reply. Two annotators.
+
+| | ctm2 | CTM-Fold |
+|---|---|---|
+| Agreed existing work chosen right | 49/54 (91%) | 48/54 (89%; 2 more asked first) |
+| Agreed new work opened | 9/43 (21%) | 20/43 (47%) |
+| Agreed same-work pairs kept together | 403/457 (88%) | 408/457 (89%) |
+| Agreed different-work pairs kept apart | 789/1135 (70%) | 1013/1135 (89%) |
+| What the actual reply needed from earlier work, in a new executor's context (block 4 method; 432 of 504 ratings agreed) | complete 71%, absent 33 items | complete 72%, absent 27 items |
+| Context of a new executor, median | 13,900 characters | 19,800 characters |
+| Model calls per message with its reply | 6 (ref, deliver, remember, replace, control, progress) | 3 (assign, rules, fold) |
+| Input tokens per message with its reply, median | 18,500 | about 12,000 (7,400 measured here without rules, plus rules about 4,700 measured earlier) |
+| Waiting until the message is sent on, median | 17.5 s | 7.6 s |
+
+Per window the two win in different places: ctm2 kept every existing work right where all but four messages were existing work
+(23/23); CTM-Fold opened new works where ctm2 put 25 new-work messages into one existing work, and kept two works apart
+where ctm2 mixed them. Contexts: CTM-Fold held items ctm2 lacked in two windows, ctm2 items CTM-Fold lacked in the window where
+CTM-Fold had misassigned messages (a context is built for the work each system chose).
+
+Found and fixed during this run: building the outline over a long record re-read every assignment per branch (29 s for 14,000
+entries; now one cached pass, 0.3 s); a new sub conversation's input grew with the branch's whole history (2.5 million
+characters for a work of several months; now resolution falls with distance - the latest episodes in full, the twelve before
+as words and folds, earlier entries one line each, the earliest as one line naming their range - median 11,800, largest 26,000).
+A question about a work is now part of that work's history (as ctm2's side questions).
+
 ## 8a. Decisions carried over from ctm2
 
 Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured

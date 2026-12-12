@@ -25,7 +25,8 @@ class Memory:
     def __init__(self, path=':memory:'):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)
-        self._live = None                            # (number of facts, set of current fact ids) for the present time
+        self._live = None                            # the set of current fact ids for the present time
+        self._cache = {}                             # present-time reads (current facts per kind, the branch index); cleared by any new fact
 
     def commit(self):
         self.db.commit()
@@ -66,7 +67,7 @@ class Memory:
     def add_fact(self, kind, subject, data, *, source, at=None, replaces=None):
         cur = self.db.execute('insert into facts(at, source, kind, subject, data, replaces) values (?,?,?,?,?,?)',
                               (at if at is not None else time.time(), source, kind, str(subject), json.dumps(data, ensure_ascii=False), replaces))
-        self._live = None
+        self._live = None; self._cache = {}
         return cur.lastrowid
 
     def _current_ids(self, at=None):
@@ -94,6 +95,13 @@ class Memory:
 
     def current(self, kind, *, subject=None, at=None, where=None):
         """Facts of a kind that no current fact replaces (as of `at`); retracted ones are not current."""
+        if at is None and subject is None:
+            if ('current', kind) not in self._cache: self._cache[('current', kind)] = self._current(kind, None, None)
+            out = self._cache[('current', kind)]
+            return [f for f in out if where(f)] if where else list(out)
+        return self._current(kind, subject, at, where)
+
+    def _current(self, kind, subject, at, where=None):
         live = self._current_ids(at)
         q = ('select id, at, source, kind, subject, data, replaces from facts where kind=?'
              + (' and subject=?' if subject is not None else '') + (' and at<=?' if at is not None else '') + ' order by id')
@@ -154,11 +162,28 @@ class Memory:
     def assignments(self, entry=None, *, at=None):
         return self.current('assign', subject=entry, at=at)
 
+    def _branch_index(self):
+        """Present time: branch -> {entry id: [parts]}, and branch -> time of its latest entry (one pass, cached)."""
+        if 'branch_index' not in self._cache:
+            idx = {}
+            for f in self.current('assign'):
+                idx.setdefault(f['data'].get('branch'), {}).setdefault(int(f['subject']), []).append(f['data'].get('part'))
+            ats = dict(self.db.execute('select id, at from entries').fetchall())
+            last = {b: max(ats.get(e, 0) for e in es) for b, es in idx.items() if es}
+            self._cache['branch_index'] = (idx, last)
+        return self._cache['branch_index']
+
+    def last_entry_at(self, bid):
+        return self._branch_index()[1].get(bid)
+
     def branch_entries(self, bid, *, at=None, kinds=None):
         """Entries assigned to a branch, oldest first, with the part of each that belongs to it."""
-        fs = [f for f in self.current('assign', at=at) if f['data'].get('branch') == bid]
-        parts = {}
-        for f in fs: parts.setdefault(int(f['subject']), []).append(f['data'].get('part'))
+        if at is None:
+            parts = self._branch_index()[0].get(bid, {})
+        else:
+            parts = {}
+            for f in self.current('assign', at=at):
+                if f['data'].get('branch') == bid: parts.setdefault(int(f['subject']), []).append(f['data'].get('part'))
         es = self.entries(ids=list(parts), kinds=kinds)
         return [dict(e, parts=[p for p in parts[e['id']] if p]) for e in es]
 

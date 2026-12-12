@@ -151,6 +151,7 @@ def test_interleaving_move_undo_answer_look():
     sc.q['answer'] = [lambda p: {'answer': 'B2 is the login bug' if 'Login bug' in p['works'] else '?', 'found': True}]
     r = say(f, sc, 'What was the second thing I asked?', [{'text': 'all', 'to': 'ctm', 'do': 'answer', 'about': [b]}])
     assert r['parts'][0]['say'] == 'B2 is the login bug'
+    assert [x['data']['branch'] for x in m.assignments(r['entry'])] == [b] and r['parts'][0]['entry'] in [e['id'] for e in m.branch_entries(b)]   # in that work's history
     # a question about the current state: a read-only sub conversation of the work
     say(f, sc, 'Is the login test still failing?', [{'text': 'all', 'to': b, 'do': 'look', 'about': [b]}])
     assert subs.sent[-1]['readonly'] and subs.sent[-1]['new'] and 'read-only' in subs.sent[-1]['text']
@@ -188,6 +189,9 @@ def test_fresh_sub_gets_folded_history_and_pinned_rules():
     assert '(rejected - do not use)' in t and 'no CSV, JSON only' in t
     full = V.unfolded(m, 'B1', full_episodes=99)
     assert 'episode 0: did step 0' in full                                                                     # unfolded again on demand
+    far = V.unfolded(m, 'B1', full_episodes=1, mid_episodes=1, handles=2)                                      # resolution falls with distance
+    assert far.startswith('(earlier:') and '[#' in far and 'episode 4: did step 4' in far and 'folded] step 3 done' in far
+    assert 'folded] step 1 done' not in far and len(far) < len(t)
     # a new work that builds on this one starts with its latest results
     say(f, sc, 'Now write the importer that reads what the exporter writes', [{'text': 'all', 'to': 'new', 'do': 'send',
         'new': {'title': 'Importer', 'builds_on': ['B1', 'B9']}}])

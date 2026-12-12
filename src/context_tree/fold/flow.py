@@ -49,8 +49,11 @@ class Fold:
             whole = len(parts) == 1 or (p.get('text') or 'all') == 'all'
             words = text if whole else p['text']
             bid = self._target(p, at)
-            m.assign(eid, bid, source='ctm', part=None if whole else words, at=at)
             do = p.get('do') or ('send' if bid else 'answer')
+            about = [b for b in (p.get('about') or []) if b in m.branches()]
+            if bid is None and do in ('answer', 'look') and about:
+                bid = about[0]                       # a question about a work is part of that work's history (ctm2: side questions)
+            m.assign(eid, bid, source='ctm', part=None if whole else words, at=at)
             if do == 'send' and bid:
                 done.append(self._dispatch(bid, words, eid, fresh=bool(p.get('fresh')), at=at))
             elif do == 'look':
@@ -126,7 +129,7 @@ class Fold:
                    'rules in force': V.pinned(m, about[0] if about else None) or '(none)',
                    'recent conversation': V.recent(m)}
         out, _ = J.answer(payload, model=self.models['answer'])
-        said = self._say(out.get('answer') or '(no answer)', at=at, answer=True, found=bool(out.get('found')), about=about)
+        said = self._say(out.get('answer') or '(no answer)', at=at, branch=about[0] if about else None, answer=True, found=bool(out.get('found')), about=about)
         if not out.get('found') and about:          # not in the record: a read-only look at the project (ctm2 queries)
             e = m.entries(kinds=('user',), newest=True, limit=1)[0]['id']
             said['look'] = self._dispatch(about[0], question, e, readonly=True, at=at)

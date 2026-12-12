@@ -7,7 +7,9 @@ Pinned rules are never folded away.
 import time
 
 NL = '\n'
-FULL_EPISODES = 3        # the latest returns of a branch shown in full; earlier ones as their folds (each can be unfolded again)
+FULL_EPISODES = 3        # the latest episodes of a branch in original text
+MID_EPISODES = 12        # the episodes before them: the user's words and the folds of returns
+HANDLES = 60             # earlier entries one line each; the earliest as one line naming their range (all can be asked for by number)
 RECENT_TURNS = 6         # turns of the main conversation given in original text, whatever branch they belong to
 CARD_SIBLINGS = 6        # recently active siblings of the focus shown as cards
 
@@ -18,8 +20,7 @@ def ago(t, now=None):
 
 
 def last_activity(mem, bid):
-    es = mem.branch_entries(bid)
-    return es[-1]['at'] if es else (mem.branch(bid) or {}).get('at')
+    return mem.last_entry_at(bid) or (mem.branch(bid) or {}).get('at')
 
 
 def latest_fold(mem, bid):
@@ -74,21 +75,42 @@ def _entry_text(e, parts=None):
     return f"[#{e['id']} {who}] {body}"
 
 
-def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, since=None):
-    """The branch's own entries, oldest first: the user's words in full; returns in full for the latest episodes and as
-    folds before them (marked, with the entry to unfold). Dispatch inputs are not repeated (they are built from these)."""
+def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, mid_episodes=MID_EPISODES, handles=HANDLES, since=None):
+    """The branch's own entries, oldest first, at a resolution that falls with distance (counted in returns after the entry):
+    the latest episodes in original text; the ones before as the user's words and the folds of returns; earlier ones one line
+    each (a handle: the entry number and its start); the earliest as one line naming the range. Everything can be asked for by
+    its #number. Dispatch inputs are not repeated (they are built from these)."""
     es = [e for e in mem.branch_entries(bid) if e['kind'] != 'dispatch' and (since is None or e['id'] > since)]
     rets = [e['id'] for e in es if e['kind'] == 'return']
-    keep = set(rets[-full_episodes:]) if full_episodes else set()
-    out = []
+    after = lambda eid: sum(1 for r in rets if r > eid)            # returns after this entry: its distance
+    out, hs = [], []
     for e in es:
-        if e['kind'] == 'return' and e['id'] not in keep:
-            f = mem.fold(e['id']) or {}
-            summary = '; '.join(x for x in [f.get('done'), ('changed: ' + f['changed']) if f.get('changed') else '',
-                                              ('open: ' + '; '.join(f['open'])) if f.get('open') else ''] if x)
-            out.append(f"[#{e['id']} sub conversation, folded] {summary or e['text'][:300]}")
-        else:
+        n = after(e['id'])                         # an entry and the return that closes its episode are at the same distance
+        d = n if e['kind'] == 'return' else max(n - 1, 0)
+        if d < full_episodes:
             out.append(_entry_text(e, e.get('parts')))
+        elif d < full_episodes + mid_episodes:
+            if e['kind'] == 'return':
+                f = mem.fold(e['id']) or {}
+                summary = '; '.join(x for x in [f.get('done'), ('changed: ' + (f['changed'] if isinstance(f['changed'], str) else ', '.join(f['changed']))) if f.get('changed') else '',
+                                                  ('open: ' + '; '.join(f['open'])) if f.get('open') else ''] if x)
+                out.append(f"[#{e['id']} sub conversation, folded] {summary or e['text'][:300]}")
+            else:
+                body = NL.join(e.get('parts') or []) or e['text']
+                out.append(_entry_text(dict(e, text=body if len(body) <= 600 else body[:600] + ' ...'), None))
+        else:
+            f = mem.fold(e['id']) if e['kind'] == 'return' else None
+            head = ((f or {}).get('done') or e['text']) if e['kind'] == 'return' else (NL.join(e.get('parts') or []) or e['text'])
+            who = {'user': 'user', 'ctm': 'CTM', 'return': 'result', 'note': 'note'}.get(e['kind'], e['kind'])
+            hs.append(f"[#{e['id']} {who}] {' '.join(head.split())[:90]}")
+            out.append(None)                         # placeholder: handles are placed together, in order, before the rest
+    if hs:
+        lead = []
+        if len(hs) > handles:
+            first, last = hs[0].split(']')[0][2:].split()[0], hs[-handles - 1].split(']')[0][2:].split()[0]
+            lead.append(f"(earlier: {len(hs) - handles} entries, {first} to {last}; ask for any by its number)")
+            hs = hs[-handles:]
+        out = lead + hs + [x for x in out if x is not None]
     return NL.join(out) or '(nothing yet)'
 
 
@@ -143,10 +165,12 @@ def recent_of(mem, bid, n=BUILDS_ON_ENTRIES):
 def waiting(mem):
     """What the user has been asked and not yet answered, per work: a short reply ("1 yes", "go ahead") answers one of these."""
     out = []
+    relays = [e for e in mem.entries(kinds=('ctm',), newest=True, limit=400) if e.get('relay')]
     for bid, b in mem.branches().items():
+        if b.get('status') != 'waiting' and not any(e.get('branch') == bid for e in relays[:60]): continue
         f = latest_fold(mem, bid) or {}
         if f.get('kind') not in ('question', 'decision', 'blocked') and b.get('status') != 'waiting': continue
-        asked = next((e for e in mem.entries(kinds=('ctm',), newest=True, limit=200) if e.get('branch') == bid and e.get('relay')), None)
+        asked = next((e for e in relays if e.get('branch') == bid), None)
         out.append(f"{bid} {b.get('title', '')}: {(asked or {}).get('text') or '; '.join(f.get('open') or []) or f.get('done', '')}")
     return NL.join(out) or '(nothing)'
 
