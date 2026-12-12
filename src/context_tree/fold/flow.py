@@ -15,22 +15,31 @@ from .memory import Memory
 CONTINUE = 'Continue.'
 MAX_CONTINUES = 3          # automatic continues in a row without the user; then the user is told
 ACTIVE = ('new', 'working', 'waiting', 'idle', 'interrupted')
+MODELS = {'assign': 'gemini-4-argon', 'fold': 'gemini-4-argon', 'rules': 'gemini-3.8-flash', 'answer': 'gemini-3.8-flash'}   # as measured for ctm2's delivery, progress, memory and query roles
 
 
 class Fold:
-    def __init__(self, mem: Memory, subs, *, model='gemini-4-argon', clock=time.time):
-        self.mem, self.subs, self.model, self.clock = mem, subs, model, clock
+    def __init__(self, mem: Memory, subs, *, model=None, models=None, clock=time.time):
+        self.mem, self.subs, self.clock = mem, subs, clock
+        self.models = dict(MODELS, **({r: model for r in MODELS} if model else {}), **(models or {}))
         self.current = None                          # the branch the conversation was last about
 
     # ---- a user message -------------------------------------------------------------------------------------------------
     def on_message(self, text, *, selection=None, at=None, pin_rules=True):
+        """Record the message, then handle it. If handling fails the message stays recorded and can be handled again."""
+        at = at or self.clock()
+        eid = self.mem.add_entry('user', text, at=at, selection=selection)
+        self.mem.commit()
+        return self.handle(eid, at=at, pin_rules=pin_rules)
+
+    def handle(self, eid, *, at=None, pin_rules=True):
         m, at = self.mem, at or self.clock()
-        eid = m.add_entry('user', text, at=at, selection=selection)
+        e = m.entry(eid); text, selection = e['text'], e.get('selection')
         bs = m.branches()
         focus = [x for x in [selection, self.current] if x in bs]
         payload = {'works': V.outline(m, focus, now=at), 'recent conversation': V.recent(m, before=eid),
                    'selected work': V.card(m, selection, now=at) if selection in bs else None, 'new message': text}
-        out, _ = J.assign(payload, model=self.model)
+        out, _ = J.assign(payload, model=self.models['assign'])
         parts = [p for p in (out.get('parts') or []) if isinstance(p, dict)] or [{'text': 'all', 'to': 'ctm', 'do': 'answer'}]
         done = []
         for p in parts:
@@ -77,7 +86,7 @@ class Fold:
         m = self.mem
         b = m.branch(bid)
         live = [s for s in m.subs(bid) if s.get('state') in ACTIVE and not s.get('readonly')]
-        reuse = live and not fresh and not readonly and b.get('status') not in ('done', 'reported done', 'abandoned')
+        reuse = live and not fresh and not readonly and b.get('status') not in ('done', 'abandoned')   # closed by the user
         if reuse:
             sid = live[-1]['id']; text = V.sub_forward(m, sid, words); new = False
         else:
@@ -87,9 +96,9 @@ class Fold:
             text = V.sub_input_new(m, bid, words, readonly=readonly); new = True
         did = m.add_entry('dispatch', text, at=at, sub=sid, branch=bid, user_entry=eid, words=words)
         m.assign(did, bid, source='ctm', at=at)
-        rules_seen = max([r['fact'] for r in m.rules()] or [0])
+        rules_seen = m.db.execute('select max(id) from facts').fetchone()[0] or 0
         info = self.subs.send(sid, text, new=new, cwd=b.get('working_dir') or None, readonly=readonly) or {}
-        m.set_sub(sid, at=at, state='working', seen=eid, rules_seen=rules_seen, continues=0,
+        m.set_sub(sid, at=at, state='working', seen=eid, rules_seen=rules_seen, continues=0, notices=[],
                   **{k: info[k] for k in ('session_file',) if info.get(k)})
         if info.get('cwd') and not b.get('working_dir'):
             m.set_branch(bid, source='ctm', at=at, working_dir=info['cwd'])
@@ -111,7 +120,7 @@ class Fold:
                    'histories': {b: V.unfolded(m, b) for b in about[:3]},
                    'rules in force': V.pinned(m, about[0] if about else None) or '(none)',
                    'recent conversation': V.recent(m)}
-        out, _ = J.answer(payload, model=self.model)
+        out, _ = J.answer(payload, model=self.models['answer'])
         return self._say(out.get('answer') or '(no answer)', at=at, answer=True, found=bool(out.get('found')), about=about)
 
     # ---- pinned rules ---------------------------------------------------------------------------------------------------
@@ -126,7 +135,7 @@ class Fold:
                     for r in m.rules() if r.get('scope') == 'global' or r.get('branch') in paths or str(r.get('scope', '')).startswith('object:')]
         payload = {'message': e['text'], 'parts': went, 'works': {b: V.path_text(m, b) for b in branches},
                    'rules in force': in_force, 'recent conversation': V.recent(m, before=eid)}
-        out, _ = J.rules(payload, model=self.model)
+        out, _ = J.rules(payload, model=self.models['rules'])
         ids = {r['id'] for r in in_force}
         made = []
         for p in out.get('pins') or []:
@@ -152,7 +161,7 @@ class Fold:
         asked = next((d.get('words') for d in last if d.get('sub') == sid), '')
         payload = {'work': V.card(m, bid, now=at), 'rules in force': V.pinned(m, bid) or '(none)',
                    'what the user asked': asked, 'reply': reply, 'files changed': list(files)}
-        out, _ = J.fold(payload, model=self.model)
+        out, _ = J.fold(payload, model=self.models['fold'])
         kind = out.get('kind') or 'progress'
         m.add_fact('fold', rid, {k: out.get(k) for k in ('done', 'changed', 'verified', 'open', 'failed', 'findings', 'kind')}, source='ctm', at=at)
         if kind == 'continue' and not s.get('readonly') and (s.get('continues') or 0) < MAX_CONTINUES:
@@ -180,11 +189,14 @@ class Fold:
         e = m.entry(entry)
         words = part or e['text']
         was = old['data'].get('branch') if old else None
-        if was and was != branch:
+        if was and was != branch:                    # a working sub conversation is told at once; the others with their next input
+            note = f'The message "{words[:200]}" was not meant for this work; disregard it.'
             for s in m.subs(was):
-                if s.get('state') in ('working', 'waiting', 'idle') and not s.get('readonly'):
-                    self.subs.send(s['id'], f'(CTM) The message "{words[:200]}" was not meant for this work; disregard it.',
-                                   new=False, cwd=(m.branch(was) or {}).get('working_dir') or None, readonly=False)
+                if s.get('readonly') or s.get('state') not in ('working', 'waiting', 'idle', 'interrupted'): continue
+                if s.get('state') == 'working':
+                    self.subs.send(s['id'], '(CTM) ' + note, new=False, cwd=(m.branch(was) or {}).get('working_dir') or None, readonly=False)
+                else:
+                    m.set_sub(s['id'], at=at, notices=(s.get('notices') or []) + [note])
         out = {'moved': entry, 'from': was, 'to': branch}
         if resend and branch: out['sent'] = self._dispatch(branch, words, entry, at=at)
         m.commit()

@@ -55,6 +55,12 @@ def test_record_and_index():
     a = m.assign(e, b, source='ctm', at=3)
     m.set_branch(b, source='user', at=4, title='A renamed')
     assert m.branch(b)['title'] == 'A renamed' and m.branch(b, at=3)['title'] == 'A'          # as of an earlier time
+    m.set_branch(b, source='ctm', at=4.5, status='working')                                   # a third version: only the newest is current
+    assert len(m.current('branch', subject=b)) == 1 and m.branch(b)['status'] == 'working' and m.branch(b)['title'] == 'A renamed'
+    u = m.retract(m.branch(b)['fact'], source='user', at=4.6)                                 # undoing the newest brings back the one before
+    assert m.branch(b)['status'] == 'open' and m.branch(b)['title'] == 'A renamed'
+    m.restore(u, source='user', at=4.7)
+    assert m.branch(b)['status'] == 'working' and len(m.current('branch', subject=b)) == 1
     b2 = m.set_branch(None, source='user', at=5, title='B')
     m.assign(e, b2, source='user', at=6, replaces=a)                                          # reassigned
     assert [x['id'] for x in m.branch_entries(b2)] == [e] and not m.branch_entries(b)
@@ -92,10 +98,9 @@ def test_flow_send_fold_continue_and_rules():
     r = say(f, sc, 'Also log each retry, and never retry more than 3 times', [{'text': 'all', 'to': b, 'do': 'send'}],
             pins=[{'type': 'constraint', 'polarity': 'in force', 'text': 'never retry more than 3 times', 'scope': 'work', 'work': b}])
     assert r['pinned'] == ['R1'] and m.rules()[0]['branch'] == b
-    # the work was reported done, so a new sub conversation starts from the unfolded work (the words and the earlier return)
-    new = subs.sent[-1]
-    assert new['new'] and 'Added retries with backoff' in new['text']
-    sid2 = new['sid']
+    # reported done, but going on right away: the same sub conversation continues (only `fresh` or a closed work starts anew)
+    assert subs.sent[-1]['sid'] == sid and not subs.sent[-1]['new']
+    sid2 = sid
     ret(f, sc, sid2, 'Logged retries', kind='progress')
     r = say(f, sc, 'Make the log level debug', [{'text': 'all', 'to': b, 'do': 'send'}])
     assert subs.sent[-1]['sid'] == sid2 and not subs.sent[-1]['new']
@@ -104,7 +109,10 @@ def test_flow_send_fold_continue_and_rules():
     say(f, sc, 'From now on never push without asking me', [{'text': 'all', 'to': 'ctm', 'do': 'answer'}],
         pins=[{'type': 'constraint', 'polarity': 'in force', 'text': 'never push without asking me', 'scope': 'global'}])
     say(f, sc, 'And add a test for it', [{'text': 'all', 'to': b, 'do': 'send'}])
-    assert 'never push without asking me' in subs.sent[-1]['text'] and 'Rules set or changed' in subs.sent[-1]['text']
+    assert 'never push without asking me' in subs.sent[-1]['text'] and 'rules have changed' in subs.sent[-1]['text']
+    assert 'never retry more than 3 times' in subs.sent[-1]['text']                         # the whole current set
+    say(f, sc, 'Run it once more', [{'text': 'all', 'to': b, 'do': 'send'}])
+    assert 'rules have changed' not in subs.sent[-1]['text']                                # nothing changed since
     print('PASS flow_send_fold_continue_and_rules')
 
 
@@ -119,18 +127,26 @@ def test_interleaving_move_undo_answer_look():
     assert subs.sent[-1]['sid'] == sa and 'Fix the login bug' in subs.sent[-1]['text']
     # a message given to the wrong work is moved: the wrong sub conversation is told, the right one receives it
     r = say(f, sc, 'Use the staging database for it', [{'text': 'all', 'to': a, 'do': 'send'}])
-    out = f.move(r['entry'], b)
-    assert out['from'] == a and any(s['sid'] == sa and 'not meant for this work' in s['text'] for s in subs.sent)
+    out = f.move(r['entry'], b)                                     # its sub conversation is working on it: told at once
+    assert out['from'] == a and any(s['sid'] == sa and s['text'].startswith('(CTM) The message') for s in subs.sent)
+    f.move(r['entry'], a, resend=False); ret(f, sc, sa, 'used staging', kind='progress')
+    n = len(subs.sent)
+    out = f.move(r['entry'], b)                                     # idle now: the correction waits for its next input
+    assert not any(s['sid'] == sa and 'not meant for this work' in s['text'] for s in subs.sent[n:])
     assert subs.sent[-1]['sid'] == sb and 'Use the staging database for it' in subs.sent[-1]['text']
     assert [e['id'] for e in m.branch_entries(b, kinds=('user',))][-1] == r['entry']
-    # a replacement of a rule can be undone; the old rule is in force again
+    # a replacement of a rule can be undone; the old rule is in force again (the first input also carries the correction)
     say(f, sc, 'Notes stay under one page', [{'text': 'all', 'to': a, 'do': 'send'}],
         pins=[{'type': 'constraint', 'text': 'notes stay under one page', 'scope': 'work', 'work': a}])
+    assert subs.sent[-1]['sid'] == sa and 'Corrections since your last input' in subs.sent[-1]['text'] and 'Use the staging database' in subs.sent[-1]['text']
     say(f, sc, 'Actually two pages are fine', [{'text': 'all', 'to': a, 'do': 'send'}],
         pins=[{'type': 'constraint', 'text': 'two pages are fine', 'scope': 'work', 'work': a, 'replaces': ['R1']}])
     assert [r['text'] for r in m.rules()] == ['two pages are fine']
     f.undo(m.rules()[0]['fact'])
     assert [r['text'] for r in m.rules()] == ['notes stay under one page']
+    say(f, sc, 'Go on with the notes', [{'text': 'all', 'to': a, 'do': 'send'}])               # the restored rule reaches the agent
+    assert 'rules have changed' in subs.sent[-1]['text'] and 'notes stay under one page' in subs.sent[-1]['text']
+    assert 'two pages are fine' not in subs.sent[-1]['text'].split('rules in force now')[1]
     # a question about what was done is answered from the record
     sc.q['answer'] = [lambda p: {'answer': 'B2 is the login bug' if 'Login bug' in p['works'] else '?', 'found': True}]
     r = say(f, sc, 'What was the second thing I asked?', [{'text': 'all', 'to': 'ctm', 'do': 'answer', 'about': [b]}])
@@ -143,6 +159,16 @@ def test_interleaving_move_undo_answer_look():
                                                                 {'text': 'And pause the login fix.', 'to': b, 'do': 'pause'}])
     assert subs.sent[-1]['sid'] == sa and 'Ship the notes.' in subs.sent[-1]['text'] and m.branch(b)['status'] == 'paused'
     assert m.entry(r['entry'])['text'] == 'Ship the notes. And pause the login fix.'                          # the record is whole
+    # a failed judgment leaves the message recorded; handling it again works on the same entry
+    def boom(p): raise RuntimeError('model down')
+    sc.q['assign'] = [boom]
+    try: f.on_message('Tag the release')
+    except RuntimeError: pass
+    eid = m.entries(kinds=('user',), newest=True, limit=1)[0]['id']
+    assert m.entry(eid)['text'] == 'Tag the release' and not m.assignments(eid)
+    sc.q['assign'] = [{'parts': [{'text': 'all', 'to': a, 'do': 'send'}]}]; sc.q['rules'] = [{'pins': []}]
+    f.handle(eid)
+    assert [x['data']['branch'] for x in m.assignments(eid)] == [a] and 'Tag the release' in subs.sent[-1]['text']
     print('PASS interleaving_move_undo_answer_look')
 
 

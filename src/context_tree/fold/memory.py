@@ -2,8 +2,9 @@
 
 Both tables are append-only. Entries are what was said and returned, never changed. Facts are the index - branches, assignments
 of entries to branches, pinned rules, folds of returns, sub conversations - each with time and source, and optionally the fact it
-replaces. A fact is current when no current fact (up to the time asked) replaces it: undoing a replacement (a `retract` of it)
-makes the replaced fact current again, and undoing an undo restores what it undid. Any earlier state of the index can be read.
+replaces. A newer version replaces an older one for good; a `retract` undoes a fact. A fact is current when every fact that
+replaces it (up to the time asked) has been undone: undoing a replacement makes the replaced fact current again, and undoing an
+undo restores what it undid. Any earlier state of the index can be read.
 """
 import json
 import sqlite3
@@ -71,14 +72,15 @@ class Memory:
     def _current_ids(self, at=None):
         """Ids of the facts no current fact replaces, as of `at` (cached for the present)."""
         if at is None and self._live is not None: return self._live
-        rows = self.db.execute('select id, replaces from facts' + (' where at<=?' if at is not None else ''), (at,) if at is not None else ()).fetchall()
-        by = {}
-        for fid, rep in rows:
+        rows = self.db.execute('select id, replaces, kind from facts' + (' where at<=?' if at is not None else ''), (at,) if at is not None else ()).fetchall()
+        by, kind = {}, {}
+        for fid, rep, k in rows:
+            kind[fid] = k
             if rep is not None: by.setdefault(rep, []).append(fid)
-        live = {}
-        for fid, _ in sorted(rows, reverse=True):       # a replacing fact is newer than the one it replaces
-            live[fid] = not any(live.get(c, True) for c in by.get(fid, ()))
-        ids = {f for f, ok in live.items() if ok}
+        undone = {}
+        for fid, _, _ in sorted(rows, reverse=True):    # a replacing fact is newer than the one it replaces
+            undone[fid] = any(kind[r] == 'retract' and not undone[r] for r in by.get(fid, ()))
+        ids = {fid for fid, _, _ in rows if all(undone[r] for r in by.get(fid, ()))}
         if at is None: self._live = ids
         return ids
 

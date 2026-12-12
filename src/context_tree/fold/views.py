@@ -92,7 +92,7 @@ def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, since=None):
     return NL.join(out) or '(nothing yet)'
 
 
-def pinned(mem, bid=None, *, since_fact=None):
+def pinned(mem, bid=None):
     """Rules in force for a branch: global ones and those on its path, in the user's words; rejected approaches marked."""
     path = set(mem.path(bid)) if bid else set()
     scene = None                                     # an object rule applies where the work mentions the object
@@ -105,7 +105,6 @@ def pinned(mem, bid=None, *, since_fact=None):
                                  + [e['text'] for b in path for e in mem.branch_entries(b, kinds=('user', 'return'))]).lower()
             if sc[7:].strip().lower() not in scene: continue
         elif not (sc == 'global' or (sc == 'branch' and r.get('branch') in path)): continue
-        if since_fact is not None and r['fact'] <= since_fact: continue
         mark = {'rejected': '(rejected - do not use) ', 'questioned': '(questioned by the user - verify before use) ',
                 'withdrawn': '(withdrawn by the user - no longer applies) '}.get(r.get('polarity'), '')
         where = 'global' if sc == 'global' else sc if sc.startswith('object:') else f"for {r.get('branch')}"
@@ -158,8 +157,12 @@ def sub_forward(mem, sid, words):
     main conversation since then (for understanding the words only)."""
     s = mem.sub(sid) or {}
     parts = ["## The user's new words for this work", words]
-    new_rules = pinned(mem, s.get('branch'), since_fact=s.get('rules_seen', 0))
-    if new_rules: parts += ['## Rules set or changed since your last input (they win over earlier ones)', new_rules]
+    if s.get('notices'): parts += ['## Corrections since your last input', NL.join(f'- {n}' for n in s['notices'])]
+    changed = mem.db.execute("select 1 from facts where id > ? and (kind='rule' or (kind='retract' and data like '%\"kind\": \"rule\"%')) limit 1",
+                             (s.get('rules_seen', 0),)).fetchone()
+    if changed:                                   # set, replaced, withdrawn or restored since: the whole current set, which wins
+        parts += ['## The rules have changed since your last input; these are the rules in force now (they win over earlier ones)',
+                  pinned(mem, s.get('branch')) or '- (none: earlier rules no longer apply)']
     other = [e for e in mem.entries(kinds=('user', 'ctm'), after=s.get('seen', 0))
              if not any(a['data'].get('branch') == s.get('branch') for a in mem.assignments(e['id']))][-RECENT_TURNS:]
     if other:

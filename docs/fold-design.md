@@ -1,6 +1,6 @@
 # CTM-Fold: One Main Conversation, Folded
 
-Status: design, 2026-11-26; implementation in `src/context_tree/fold/` (under construction). The mainline `ctm2` stays as it is.
+Status: implemented and tested offline (2026-11-26), not yet used for real work; see section 9. The mainline `ctm2` stays as it is.
 
 ## 1. Why
 
@@ -125,3 +125,27 @@ Before runtime use: replay a window of real, interleaved history (user messages 
 conversation, and at sampled messages compare what the next reply actually used (two judges, from hindsight) against the folded
 view, the full history and a flat summary - coverage and size. Assignment is checked against two judges' agreed labels. Data not
 used before; each run under 30 minutes.
+
+## 9. Implementation and status
+
+| Module | What it does |
+|---|---|
+| `memory.py` | The record (entries) and the index (facts) in SQLite, both append-only; current and as-of reads; undo (`retract`) and undoing an undo; branches, assignments, rules, folds, sub conversations |
+| `views.py` | Outline (L0 for all, L1 near the focus), a branch unfolded (latest returns in full, earlier ones as folds), pinned rules (object rules only where the work mentions the object), recent conversation; the input of a new sub conversation and what a reused one receives (the words, the whole rule set when it changed, corrections, what was said elsewhere since) |
+| `judge.py` | The four judgments: assign, answer, rules, fold |
+| `flow.py` | A user message (recorded first, then handled, so a failed handling can be repeated), a return (folded, relayed or continued), corrections (move, undo) |
+| `runtime.py` | Sub conversations as pi RPC sessions; one modifying sub conversation per working directory |
+| `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: conversation, works, a work's page with rules, history (folded replies open on click), sub conversations (continue in pi directly), how the work was organized (undo) |
+
+Run: `python -m context_tree.fold --root <directory> [--port 8766] [--open]` (the directory is private: keep it outside Git).
+Not losing work, as in the pilot: memory copied at every start and daily (14 kept); sub conversations cut off by a stop are listed
+with Continue and Leave; a message whose handling failed can be handled again; any sub conversation can be released for pi.
+
+Models per role (as measured for ctm2): assign and fold `gemini-4-argon`, rules and answer `gemini-3.8-flash`.
+
+Tests: `tests/test_fold.py` (record and index, flow, interleaving, move and undo, folded history for a fresh sub conversation),
+`tests/test_fold_app.py` (the application with a fake pi: return, recovery after a stop, retry, release, undo).
+
+Not done yet: the structure judgment (grouping under Goals, parents, merge proposals); returning a branch to its state before a
+given message; documents and behaviour guidance; research items. The evaluation of section 8 is next.
+

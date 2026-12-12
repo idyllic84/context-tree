@@ -66,6 +66,14 @@ When CTM stops or fails, the pilot keeps the work going:
 - **Before stopping or restarting**, check `GET /api/status`: it lists the executors working now. Stopping cuts their round off;
   it can be continued after the restart, but the round's work in progress is redone.
 
+## CTM-Fold
+
+A second implementation under construction ([fold-design.md](fold-design.md)): one main conversation whose record is primary.
+
+```sh
+python -m context_tree.fold --root <directory> [--port 8766] [--open]
+```
+
 ## History import
 
 `python -m context_tree.pilot.bootstrap --root <CTM directory> --since <date>` builds the memory from earlier sessions: pi session files,

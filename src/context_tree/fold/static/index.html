@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CTM-Fold</title>
+<style>
+  :root { --bg:#16181d; --panel:#1d2026; --line:#2c3038; --fg:#d8dbe0; --dim:#8b919c; --acc:#4c8dff; --warn:#e0a84c; --ok:#58b87a; --bad:#e06464; }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100vh; display:grid; grid-template-columns: 300px 1fr 440px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  .col { display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--line); }
+  .head { padding:8px 10px; border-bottom:1px solid var(--line); display:flex; gap:6px; align-items:center; }
+  .head b { flex:1; }
+  .scroll { overflow:auto; flex:1; padding:8px 10px; }
+  button { background:#2a2e36; color:var(--fg); border:1px solid #3a3f49; border-radius:5px; padding:3px 8px; cursor:pointer; font:inherit; font-size:12px; }
+  button:hover { border-color:var(--acc); } button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button.link { background:none; border:none; color:var(--acc); padding:0 4px; }
+  .ti { padding:3px 4px; border-radius:4px; cursor:pointer; display:flex; gap:6px; align-items:baseline; }
+  .ti:hover { background:#252931; } .ti.sel { background:#24324a; } .ti.cur .t { font-weight:600; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--dim); flex:none; transform:translateY(-1px); }
+  .dot.working { background:var(--acc); } .dot.waiting { background:var(--warn); } .dot.reported { background:var(--ok); } .dot.done { background:var(--ok); }
+  .meta { color:var(--dim); font-size:12px; }
+  .it { margin:8px 0; padding:7px 10px; border-radius:6px; background:var(--panel); white-space:pre-wrap; word-break:break-word; }
+  .it.user { background:#22324a; margin-left:60px; } .it.route { background:none; padding:2px 10px; color:var(--dim); }
+  .it.ask, .it.note.open { border-left:3px solid var(--warn); } .it.relay { border-left:3px solid var(--ok); } .it.note { background:#2a2622; }
+  .tag { display:inline-block; font-size:11px; padding:0 6px; border-radius:8px; background:#2c3340; color:#aab4c4; margin-right:4px; }
+  #box { display:flex; gap:6px; padding:8px; border-top:1px solid var(--line); }
+  #box textarea { flex:1; height:64px; background:#121418; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; resize:vertical; }
+  h3 { margin:4px 0 6px; } h4 { margin:14px 0 4px; color:#aab4c4; font-size:13px; }
+  .li { padding:4px 0; border-bottom:1px solid #23262d; white-space:pre-wrap; word-break:break-word; }
+  .li.old { opacity:.5; text-decoration:line-through; }
+  details summary { cursor:pointer; color:var(--acc); font-size:12px; }
+  pre.cmd { background:#121418; padding:6px; border-radius:5px; white-space:pre-wrap; user-select:all; }
+  dialog { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:8px; width:520px; }
+  dialog input { width:100%; background:#121418; color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:5px; }
+  .pick { max-height:340px; overflow:auto; margin:8px 0; } .pick div { padding:4px; cursor:pointer; border-radius:4px; } .pick div:hover { background:#24324a; }
+  #chip { font-size:12px; color:var(--dim); }
+</style>
+</head>
+<body>
+<div class="col"><div class="head"><b>Works</b><button id="new">New</button></div><div class="scroll" id="tree"></div></div>
+<div class="col"><div class="head"><b>Conversation with CTM</b><span id="chip"></span></div><div class="scroll" id="conv"></div>
+  <div id="box"><textarea id="input" placeholder="Talk to CTM (Enter to send, Shift+Enter for a new line)"></textarea><button class="primary" id="send">Send</button></div></div>
+<div class="col"><div class="head"><b id="ptitle">Work</b></div><div class="scroll" id="page"><div class="meta">Select a work on the left.</div></div></div>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const fmt = (t) => t ? new Date(t * 1000).toLocaleString('en-GB', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '';
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+  return r.json();
+}
+async function op(name, args) { const r = await api('/api/op', Object.assign({op: name}, args || {})); if (r.error) alert('Not done: ' + r.error); return r; }
+let tree = {branches: []}, selection = null, viewing = null;
+const title = (id) => (tree.branches.find((b) => b.id === id) || {}).title || id;
+const dotClass = (b) => b.working ? 'working' : b.waiting ? 'waiting' : b.status === 'reported done' ? 'reported' : b.status === 'done' ? 'done' : '';
+
+async function loadTree() {
+  tree = await api('/api/tree');
+  const kids = {};
+  for (const b of tree.branches) (kids[b.parent || ''] = kids[b.parent || ''] || []).push(b);
+  for (const k in kids) kids[k].sort((a, b) => (b.last || 0) - (a.last || 0));
+  const rows = [];
+  const walk = (p, d) => (kids[p] || []).forEach((b) => {
+    rows.push(`<div class="ti${b.id === viewing ? ' sel' : ''}${b.id === tree.current ? ' cur' : ''}" style="padding-left:${4 + d * 14}px" data-id="${b.id}">
+      <span class="dot ${dotClass(b)}"></span><span class="t">${esc(b.title)}</span><span class="meta">${esc(b.status)}</span></div>`);
+    walk(b.id, d + 1);
+  });
+  walk('', 0);
+  $('#tree').innerHTML = rows.join('') || '<div class="meta">No works yet. Just say what you want done.</div>';
+  $('#chip').innerHTML = selection ? `next message goes to "${esc(title(selection))}" <button class="link" id="unsel">clear</button>` : 'CTM decides where each message goes';
+}
+async function loadConv() {
+  const {entries} = await api('/api/conversation');
+  const c = $('#conv'), atBottom = c.scrollHeight - c.scrollTop - c.clientHeight < 80;
+  c.innerHTML = entries.map((e) => {
+    if (e.kind === 'user') {
+      const went = (e.went || []).map((w) => `<span class="tag">${w.part ? '"' + esc(w.part.slice(0, 40)) + '" → ' : '→ '}${w.branch ? esc(w.title || w.branch) : 'CTM'}</span>`
+        + `<button class="link" data-move="${e.id}" data-part="${esc(w.part || '')}" data-from="${w.branch || ''}">Move…</button>`).join(' ');
+      return `<div class="it user">${esc(e.text)}<div class="meta">${fmt(e.at)} ${went}</div></div>`;
+    }
+    if (e.kind === 'note') {
+      const acts = e.open ? (e.note === 'interrupted' ? `<button data-resume="${e.sub}">Continue it</button> <button data-leave="${e.sub}">Leave it for now</button>`
+                                                      : e.note === 'failed' ? `<button data-retry="${e.entry}">Handle it again</button>` : '') : '';
+      return `<div class="it note${e.open ? ' open' : ''}">${esc(e.text)}${acts ? '<div style="margin-top:4px">' + acts + '</div>' : ''}</div>`;
+    }
+    const cls = e.route ? 'route' : e.ask ? 'ask' : e.relay ? 'relay' : '';
+    const head = e.relay ? `<div class="meta">${esc(title(e.branch))}${e.fold_kind ? ' · ' + esc(e.fold_kind) : ''}</div>` : '';
+    return `<div class="it ${cls}">${head}${esc(e.text)}</div>`;
+  }).join('');
+  if (atBottom) c.scrollTop = c.scrollHeight;
+}
+const opened = new Set();                          // folded replies the user opened stay open when the page is redrawn
+document.addEventListener('toggle', (e) => { const k = e.target.dataset && e.target.dataset.key; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
+async function openWork(id) {
+  if (viewing !== id) opened.clear();
+  const top = viewing === id ? $('#page').scrollTop : 0;
+  viewing = id; const p = await api('/api/branch/' + id);
+  if (p.error) { $('#page').innerHTML = `<div class="meta">${esc(p.error)}</div>`; return; }
+  const b = p.branch;
+  $('#ptitle').textContent = b.title;
+  const rules = p.rules.map((r) => `<div class="li">${r.polarity && r.polarity !== 'in force' ? '<span class="tag">' + esc(r.polarity) + '</span>' : ''}<span class="tag">${esc(r.type)}, ${esc(r.scope === 'branch' ? 'this work' : r.scope)}</span>${esc(r.text)}
+     <button class="link" data-undo="${r.fact}">Undo</button></div>`).join('') || '<div class="meta">None</div>';
+  const hist = p.history.map((h) => {
+    const who = {user: 'you', ctm: 'CTM', return: 'sub conversation', note: 'note'}[h.kind] || h.kind;
+    if (h.kind === 'return' && h.fold) {
+      const f = h.fold;
+      return `<div class="li"><span class="tag">${who}</span>${esc(f.done || '')}${f.changed ? '\nchanged: ' + esc(f.changed) : ''}${(f.open || []).length ? '\nopen: ' + esc(f.open.join('; ')) : ''}
+        <details data-key="r${h.id}"><summary>the full reply (#${h.id})</summary>${esc(h.text)}</details></div>`;
+    }
+    return `<div class="li"><span class="tag">${who}</span>${esc((h.parts || []).length ? h.parts.join('\n') : h.text)}<div class="meta">#${h.id} ${fmt(h.at)}</div></div>`;
+  }).join('') || '<div class="meta">Nothing yet</div>';
+  const subs = p.subs.map((s) => `<div class="li"><span class="tag">${esc(s.state)}</span>${esc(s.id)}${s.readonly ? ' (read-only)' : ''}
+     ${s.command ? `<details data-key="s${s.id}"><summary>continue it in pi directly</summary><pre class="cmd">${esc(s.command)}</pre><button data-release="${s.id}">Release it (CTM lets go)</button></details>` : ''}</div>`).join('') || '<div class="meta">None yet</div>';
+  const changes = p.changes.map((c) => `<div class="li${c.current ? '' : ' old'}"><span class="tag">${esc(c.source)}</span>${esc(c.what)}<div class="meta">${fmt(c.at)}
+     ${c.undo && c.current ? `<button class="link" data-undo="${c.fact}">Undo</button>` : ''}</div></div>`).join('');
+  $('#page').innerHTML = `<div class="meta">${p.path.map((x) => `<a data-open="${x.id}">${esc(x.title)}</a>`).join(' › ')}</div>
+    <h3>${esc(b.title)}</h3><div>${esc(b.purpose || '')}</div>
+    <div class="meta">${esc(b.status)} · ${esc(b.working_dir || 'no working directory')} · ${esc(id)}</div>
+    <div style="margin:6px 0;display:flex;gap:6px;flex-wrap:wrap"><button class="primary" data-sendhere>Send here</button><button data-rename>Rename…</button>
+      <button data-status>Status…</button><button data-parent>Move under…</button>${b.status === 'working' ? '<button data-stop>Stop</button>' : ''}</div>
+    <h4>Rules in force here</h4>${rules}<h4>History (folded replies open on click)</h4>${hist}<h4>Sub conversations</h4>${subs}
+    <h4>How this work was organized</h4>${changes}`;
+  for (const d of $('#page').querySelectorAll('details[data-key]')) if (opened.has(d.dataset.key)) d.open = true;
+  $('#page').scrollTop = top;
+  loadTree();
+}
+function pick(heading) {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.innerHTML = `<b>${esc(heading)}</b><input placeholder="filter"><div class="pick"></div><button data-none>CTM itself (no work)</button> <button data-cancel>Cancel</button>`;
+    document.body.appendChild(d);
+    const draw = (q) => { $('.pick', d).innerHTML = tree.branches.filter((b) => !q || (b.title + b.id).toLowerCase().includes(q.toLowerCase()))
+      .map((b) => `<div data-id="${b.id}">${esc(b.title)} <span class="meta">${b.id}</span></div>`).join(''); };
+    draw(''); $('input', d).oninput = (e) => draw(e.target.value);
+    const done = (v) => { d.close(); d.remove(); resolve(v); };
+    d.onclick = (e) => { const t = e.target.closest('[data-id], [data-none], [data-cancel]'); if (!t) return;
+      done(t.dataset.id !== undefined ? t.dataset.id : t.hasAttribute('data-none') ? '' : undefined); };
+    d.showModal(); $('input', d).focus();
+  });
+}
+async function send() {
+  const t = $('#input').value.trim(); if (!t) return;
+  $('#input').value = ''; $('#send').disabled = true;
+  try { const r = await api('/api/message', {text: t, selection}); if (r.error) alert(r.error); selection = null; }
+  finally { $('#send').disabled = false; refresh(); }
+}
+$('#send').onclick = send;
+$('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+$('#tree').onclick = (e) => { const t = e.target.closest('[data-id]'); if (t) openWork(t.dataset.id); };
+$('#chip').onclick = (e) => { if (e.target.id === 'unsel') { selection = null; loadTree(); } };
+$('#new').onclick = async () => { const t = prompt('Title of the new work'); if (!t) return; const r = await op('branch', {title: t}); if (r.id) openWork(r.id); };
+$('#conv').onclick = async (e) => {
+  const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
+  if (d.move) { const to = await pick('Which work this message really belongs to (its sub conversation receives it)'); if (to === undefined) return;
+    await op('move', {entry: +d.move, part: d.part || null, branch: to || null}); }
+  else if (d.resume) await op('resume', {sub: d.resume});
+  else if (d.leave) await op('leave', {sub: d.leave});
+  else if (d.retry) await op('retry', {entry: +d.retry});
+  refresh();
+};
+$('#page').onclick = async (e) => {
+  const t = e.target.closest('button, a'); if (!t || !viewing) return; const d = t.dataset;
+  if (d.open) return openWork(d.open);
+  if (t.hasAttribute('data-sendhere')) { selection = viewing; return loadTree(); }
+  if (t.hasAttribute('data-rename')) { const v = prompt('New title', $('#ptitle').textContent); if (v) await op('branch', {id: viewing, title: v}); }
+  if (t.hasAttribute('data-status')) { const v = prompt('Status: open, working, waiting, reported done, done, paused, stopped, abandoned'); if (v) await op('branch', {id: viewing, status: v}); }
+  if (t.hasAttribute('data-parent')) { const v = await pick('Move this work under'); if (v !== undefined) await op('branch', {id: viewing, parent: v || null}); }
+  if (t.hasAttribute('data-stop')) await op('stop', {branch: viewing});
+  if (d.undo) await op('undo', {fact: +d.undo});
+  if (d.release) { const r = await op('release', {sub: d.release, reason: prompt('Why not through CTM this time? (optional)') || ''});
+    if (r.command) { try { await navigator.clipboard.writeText(r.command); } catch (_) {} alert('Released. Run in a terminal (copied):\n' + r.command); } }
+  refresh();
+};
+let pending = null;
+function refresh() { clearTimeout(pending); pending = setTimeout(() => { loadConv(); loadTree(); if (viewing) openWork(viewing); }, 150); }
+new EventSource('/api/events').onmessage = (m) => { const ev = JSON.parse(m.data); if (ev.type === 'error') console.warn(ev.text); refresh(); };
+refresh();
+</script>
+</body>
+</html>
