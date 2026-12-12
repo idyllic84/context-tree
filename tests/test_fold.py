@@ -188,6 +188,11 @@ def test_fresh_sub_gets_folded_history_and_pinned_rules():
     assert '(rejected - do not use)' in t and 'no CSV, JSON only' in t
     full = V.unfolded(m, 'B1', full_episodes=99)
     assert 'episode 0: did step 0' in full                                                                     # unfolded again on demand
+    # a new work that builds on this one starts with its latest results
+    say(f, sc, 'Now write the importer that reads what the exporter writes', [{'text': 'all', 'to': 'new', 'do': 'send',
+        'new': {'title': 'Importer', 'builds_on': ['B1', 'B9']}}])
+    t2 = subs.sent[-1]['text']
+    assert m.branch('B2')['builds_on'] == ['B1'] and 'Works this one builds on' in t2 and 'episode 4: did step 4' in t2 and 'B1 Exporter' in t2
     print('PASS fresh_sub_gets_folded_history_and_pinned_rules')
 
 

@@ -64,8 +64,8 @@ Return JSON:
  "relay": "what the user is told, in the user's language; numbered items for what they must decide or answer"}'''
 
 
-def assign(payload, *, model):
-    return ask(ASSIGN, payload, model=model, role='assign')
+def assign(payload, *, model, prompt=None):
+    return ask(prompt or ASSIGN, payload, model=model, role='assign')
 
 
 def answer(payload, *, model):

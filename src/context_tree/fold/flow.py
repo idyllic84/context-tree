@@ -19,8 +19,9 @@ MODELS = {'assign': 'gemini-4-argon', 'fold': 'gemini-4-argon', 'rules': 'gemini
 
 
 class Fold:
-    def __init__(self, mem: Memory, subs, *, model=None, models=None, clock=time.time):
-        self.mem, self.subs, self.clock = mem, subs, clock
+    def __init__(self, mem: Memory, subs, *, model=None, models=None, clock=time.time, assign_prompt=None):
+        """assign_prompt: a candidate assign prompt under evaluation (None: the current one)."""
+        self.mem, self.subs, self.clock, self.assign_prompt = mem, subs, clock, assign_prompt
         self.models = dict(MODELS, **({r: model for r in MODELS} if model else {}), **(models or {}))
         self.current = None                          # the branch the conversation was last about
 
@@ -39,7 +40,7 @@ class Fold:
         focus = [x for x in [selection, self.current] if x in bs]
         payload = {'works': V.outline(m, focus, now=at), 'recent conversation': V.recent(m, before=eid),
                    'selected work': V.card(m, selection, now=at) if selection in bs else None, 'new message': text}
-        out, _ = J.assign(payload, model=self.models['assign'])
+        out, _ = J.assign(payload, model=self.models['assign'], prompt=self.assign_prompt)
         parts = [p for p in (out.get('parts') or []) if isinstance(p, dict)] or [{'text': 'all', 'to': 'ctm', 'do': 'answer'}]
         done = []
         for p in parts:
@@ -73,8 +74,9 @@ class Fold:
             n = p.get('new') or {}
             parent = n.get('parent') if n.get('parent') in m.branches() else None
             wd = n.get('working_dir') or ((m.branch(parent) or {}).get('working_dir') if parent else '') or ''
+            uses = [b for b in (n.get('builds_on') or []) if b in m.branches()]    # works whose results it starts from
             return m.set_branch(None, source='ctm', at=at, title=n.get('title') or 'New work', purpose=n.get('purpose') or '',
-                                parent=parent, working_dir=wd, status='open')
+                                parent=parent, working_dir=wd, status='open', builds_on=uses)
         return None
 
     def _say(self, text, *, at, branch=None, ask=False, **meta):

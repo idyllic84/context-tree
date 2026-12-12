@@ -125,6 +125,20 @@ def recent(mem, n=RECENT_TURNS, before=None):
     return NL.join(out)
 
 
+BUILDS_ON_ENTRIES = 12   # the latest entries of a work a new one builds on (earlier returns folded)
+
+
+def recent_of(mem, bid, n=BUILDS_ON_ENTRIES):
+    """The latest entries of another work, for a work that builds on it: the user's words in full, returns folded except the last."""
+    lines = unfolded(mem, bid, full_episodes=1).split(NL)
+    out, cur = [], []
+    for l in lines:                                   # entries start with "[#"; keep whole entries
+        if l.startswith('[#') and cur: out.append(NL.join(cur)); cur = []
+        cur.append(l)
+    if cur: out.append(NL.join(cur))
+    return NL.join(out[-n:])
+
+
 def path_text(mem, bid):
     return ' / '.join((mem.branch(x) or {}).get('title', x) for x in reversed(mem.path(bid)))
 
@@ -147,6 +161,8 @@ def sub_input_new(mem, bid, words, *, readonly=False):
              f"Working directory: {b.get('working_dir', '')}",
              '## Rules in force (the user\'s words; newer ones replaced older ones)', pinned(mem, bid) or '- (none)',
              "## This work so far (oldest first; folded parts can be asked for by their #number)", unfolded(mem, bid),
+             *(["## Works this one builds on (their latest; their rules do not apply here unless listed above)",
+                NL.join(card(mem, u) + NL + recent_of(mem, u) for u in b.get('builds_on') or [] if mem.branch(u))] if b.get('builds_on') else []),
              '## Works around it (their rules do not apply here)', NL.join(card(mem, s) for s in sibs) or '- (none)',
              "## The user's words this time", words]
     return NL.join(parts)
