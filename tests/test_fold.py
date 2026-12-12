@@ -240,9 +240,49 @@ def test_lessons_from_ctm2():
     print('PASS lessons_from_ctm2')
 
 
+def test_rules_judgment_sees_the_closest_rules_when_there_are_many():
+    f, sc, subs = setup(); m = f.mem
+    for i in range(50): m.pin({'type': 'constraint', 'text': f'rule {i} about topic {i % 5}', 'scope': 'global'}, source='ctm')
+    f.embed = lambda texts: [[1.0, 0.0] if 'topic 3' in t or 'deploy' in t else [0.0, 1.0] for t in texts]
+    say(f, sc, 'From now on deploy only on Fridays', [{'text': 'all', 'to': 'ctm', 'do': 'answer'}])
+    shown = sc.seen['rules'][-1]['rules in force']
+    assert len(shown) == 30 and sum('topic 3' in r['text'] for r in shown) == 10                   # every close one is shown
+    print('PASS rules_judgment_sees_the_closest_rules_when_there_are_many')
+
+
+def test_what_still_holds_is_kept_at_any_distance():
+    """The fold marks the user's words that keep holding; they reach new sub conversations of the work however far back they
+    are, until a later fold marks them as replaced. Only the episode's own words can be marked."""
+    f, sc, subs = setup(); m = f.mem
+    say(f, sc, 'Build the uploader; padding must be computed from the dequeued bytes', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Uploader'}}])
+    sid, first = subs.sent[-1]['sid'], m.entries(kinds=('user',))[-1]['id']
+    sc.q['fold'] = [lambda p: {'done': 'built', 'kind': 'progress', 'lasting': [{'entry': p["the user's words in this episode"][0]['entry'], 'text': 'padding must be computed from the dequeued bytes'},
+                                                                              {'entry': 999, 'text': 'not this episode'}]}]
+    f.on_return(sid, 'Built the uploader.')
+    for k in range(40):
+        say(f, sc, f'step {k}', [{'text': 'all', 'to': 'B1', 'do': 'send'}]); ret(f, sc, sid, f'did step {k}', kind='progress')
+    t = V.sub_input_new(m, 'B1', 'next')
+    assert 'What you asked earlier in this work that still holds' in t and 'padding must be computed from the dequeued bytes' in t.split('This work so far')[0]
+    assert 'not this episode' not in t
+    say(f, sc, 'Actually compute padding from the written bytes', [{'text': 'all', 'to': 'B1', 'do': 'send'}])
+    sc.q['fold'] = [lambda p: {'done': 'changed', 'kind': 'progress', 'no_longer': [f'#{first}'],
+                               'lasting': [{'entry': p["the user's words in this episode"][-1]['entry'], 'text': 'compute padding from the written bytes'}]}]
+    f.on_return(sid, 'Changed the padding.')
+    t = V.sub_input_new(m, 'B1', 'next').split('This work so far')[0]
+    assert 'compute padding from the written bytes' in t and 'dequeued' not in t
+    # many rules: the work's own all, the others the closest
+    for i in range(40): m.pin({'type': 'constraint', 'text': f'global rule {i}', 'scope': 'global'}, source='ctm')
+    m.pin({'type': 'constraint', 'text': 'own rule', 'scope': 'branch', 'branch': 'B1'}, source='ctm')
+    p = V.pinned(m, 'B1', about='uploader', embed=lambda ts: [[1.0, float('7' in x)] for x in ts], k=5)
+    assert 'own rule' in p and p.count('global rule') == 5
+    print('PASS what_still_holds_is_kept_at_any_distance')
+
+
 if __name__ == '__main__':
     test_record_and_index()
     test_flow_send_fold_continue_and_rules()
     test_interleaving_move_undo_answer_look()
     test_fresh_sub_gets_folded_history_and_pinned_rules()
     test_lessons_from_ctm2()
+    test_rules_judgment_sees_the_closest_rules_when_there_are_many()
+    test_what_still_holds_is_kept_at_any_distance()

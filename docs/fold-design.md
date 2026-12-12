@@ -181,6 +181,27 @@ characters for a work of several months; now resolution falls with distance - th
 as words and folds, earlier entries one line each, the earliest as one line naming their range - median 11,800, largest 26,000).
 A question about a work is now part of that work's history (as ctm2's side questions).
 
+### Rules: recorded, or reached? (2026-11-26)
+
+On the head-to-head windows, CTM-Fold pinned 3 of 9 rules two annotators agreed on (ctm2 8; ctm2 also recorded 12 one-time
+statements as rules, CTM-Fold 3). Its rules prompt left "the thing to be done this time" to the record. The user's view: not
+recording is fine as long as the context carries it when needed. Measured that way, the record did carry all of them to the same
+work at the window's end, but the user's words fade with distance (about 40 episodes later one of two was gone) and never reach
+another work touching the same object. Changed accordingly, without another call: the fold marks the user's words in its episode
+that keep holding (`lasting`; a later fold can mark them `no_longer`), and a new sub conversation gets them in full at any distance;
+the rules judgment pins only what must reach other works (global, an object, a larger work); a work's rules are all given, the
+others the 20 closest in meaning; object rules are chosen by meaning, not by the name appearing.
+
+Then, on five more windows (21 agreed lasting rules; both systems replayed in full from the same start), whether each rule is in
+a new executor's context (terra; "in the recent conversation of other works" lines and other works' cards excluded as rules):
+
+| | ctm2 | CTM-Fold |
+|---|---|---|
+| The same work, at the window's end | 21/21 (3 partial) | 18/18 of those assigned to a work (3 messages were asked about instead) |
+| The same work, 40 episodes later (ctm2: its recorded items; its exchanges go after 6 turns) | 12 complete, 9 partial | 17 complete |
+| Another work touching the object, or anywhere for a global rule | 2 complete, 2 partial of 4 | 4/4 |
+| A rule of one work given as a rule to an unrelated work | 1 (made into general behaviour guidance) | 1 (pinned global; the annotators: one work) |
+
 ## 8a. Decisions carried over from ctm2
 
 Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured

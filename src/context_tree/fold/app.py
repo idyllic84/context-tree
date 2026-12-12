@@ -41,7 +41,9 @@ class FoldApp:
         self.subs = subs or PiSubs(self.root, session_file=lambda sid: (self.mem.sub(sid) or {}).get('session_file'),
                                    on_return=lambda *a: self.later(lambda: self._returned(*a)),
                                    on_exit=lambda sid, code: self.later(lambda: self._exited(sid, code)), pi_command=pi_command)
-        self.flow = Fold(self.mem, self.subs, models=models)
+        from context_tree.pilot.vectors import VectorCache
+        self.vectors = VectorCache(self.root / 'vectors.sqlite')     # embeddings, cached on disk (rules close in meaning)
+        self.flow = Fold(self.mem, self.subs, models=models, embed=self.vectors.embed)
         st = self.root / 'state.json'
         if st.exists(): self.flow.current = json.loads(st.read_text(encoding='utf-8')).get('current')
         self._recover()

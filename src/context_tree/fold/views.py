@@ -10,6 +10,7 @@ NL = '\n'
 FULL_EPISODES = 3        # the latest episodes of a branch in original text
 MID_EPISODES = 12        # the episodes before them: the user's words and the folds of returns
 HANDLES = 60             # earlier entries one line each; the earliest as one line naming their range (all can be asked for by number)
+PINNED_CLOSE = 20        # rules of the works above, and global and object rules: the closest in meaning when there are more
 RECENT_TURNS = 6         # turns of the main conversation given in original text, whatever branch they belong to
 CARD_SIBLINGS = 6        # recently active siblings of the focus shown as cards
 
@@ -114,24 +115,54 @@ def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, mid_episodes=MID_EPISODES
     return NL.join(out) or '(nothing yet)'
 
 
-def pinned(mem, bid=None):
-    """Rules in force for a branch: global ones and those on its path, in the user's words; rejected approaches marked."""
-    path = set(mem.path(bid)) if bid else set()
+def _closest(items, about, embed, k):
+    """The k items closest in meaning to `about` (all of them when there are no more than k; the latest k without embed)."""
+    if len(items) <= k: return items
+    if not embed or not about: return items[-k:]
+    import numpy as np
+    v = np.array(embed([about[:2000]] + [(r.get('text') or '')[:500] for r in items]), dtype=float)
+    v /= np.linalg.norm(v, axis=1, keepdims=True) + 1e-9
+    keep = set(np.argsort(-(v[1:] @ v[0]))[:k].tolist())
+    return [r for n, r in enumerate(items) if n in keep]
+
+
+def pinned(mem, bid=None, *, about='', embed=None, k=PINNED_CLOSE):
+    """Rules in force for a branch, in the user's words, rejected and withdrawn ones marked: all of the branch's own; of the works
+    above it, the global ones and the objects the work touches, the k closest in meaning to the work when there are more."""
+    path = mem.path(bid) if bid else []
     scene = None                                     # an object rule applies where the work mentions the object
-    out = []
+    own, above, wide = [], [], []
     for r in mem.rules():
         sc = r.get('scope') or 'global'
         if sc.startswith('object:'):
-            if scene is None:
+            if embed and about: wide.append(r); continue  # chosen below by closeness in meaning to the work
+            if scene is None:                        # without embeddings: where the work names the object
                 scene = ' '.join([(mem.branch(b) or {}).get('working_dir', '') for b in path]
                                  + [e['text'] for b in path for e in mem.branch_entries(b, kinds=('user', 'return'))]).lower()
-            if sc[7:].strip().lower() not in scene: continue
-        elif not (sc == 'global' or (sc == 'branch' and r.get('branch') in path)): continue
+            if sc[7:].strip().lower() in scene: wide.append(r)
+        elif sc == 'global': wide.append(r)
+        elif sc == 'branch' and r.get('branch') == bid: own.append(r)
+        elif sc == 'branch' and r.get('branch') in path: above.append(r)
+    out = []
+    for r in own + _closest(above, about, embed, k) + _closest(wide, about, embed, k):
+        sc = r.get('scope') or 'global'
         mark = {'rejected': '(rejected - do not use) ', 'questioned': '(questioned by the user - verify before use) ',
                 'withdrawn': '(withdrawn by the user - no longer applies) '}.get(r.get('polarity'), '')
         where = 'global' if sc == 'global' else sc if sc.startswith('object:') else f"for {r.get('branch')}"
         out.append(f"- {mark}[{r.get('type', 'constraint')}, {where}] {r.get('text', '')}")
     return NL.join(out)
+
+
+def kept(mem, bid):
+    """The user's words in this work that the folds marked as still holding (requirements on the result, the object or the way
+    of working) and that no later fold marked as replaced: shown in full at any distance."""
+    keep, dropped = {}, set()
+    for e in mem.branch_entries(bid, kinds=('return',)):
+        f = mem.fold(e['id']) or {}
+        for x in f.get('lasting') or []:
+            if isinstance(x, dict) and x.get('text'): keep[(x.get('entry'), x['text'])] = e['at']
+        for x in f.get('no_longer') or []: dropped.add(str(x).lstrip('#'))
+    return NL.join(f"- [#{ent}] {txt}" for (ent, txt), _ in sorted(keep.items(), key=lambda kv: kv[1]) if str(ent).lstrip('#') not in dropped)
 
 
 def recent(mem, n=RECENT_TURNS, before=None):
@@ -187,15 +218,18 @@ WORKING_AGREEMENT = '''## Working agreement
 - Keep the reply brief and complete, because it is all that is kept of your work: what you did; which files changed; how it was verified (with traces, or inferred); what you found that later work will need (locations, environment, how things work); open questions; what the user needs to decide. Put long content into documents and give their paths; in documents keep verified and unverified statements apart, with the grounds of the verified ones.'''
 
 
-def sub_input_new(mem, bid, words, *, readonly=False):
-    """The first input of a new sub conversation: the agreement, the work, its rules, its history unfolded, the scene, the words."""
+def sub_input_new(mem, bid, words, *, readonly=False, embed=None):
+    """The first input of a new sub conversation: the agreement, the work, its rules and what still holds of the user's words in
+    it, its history unfolded, the scene, the words."""
     b = mem.branch(bid) or {}
+    about = ' '.join(x for x in [b.get('title'), b.get('purpose'), words] if x)
     sibs = [s for s in mem.children(b.get('parent')) if s != bid]
     sibs = sorted(sibs, key=lambda s: -(last_activity(mem, s) or 0))[:CARD_SIBLINGS]
     parts = [WORKING_AGREEMENT + (NL + '- This is a read-only question: only answer it; change no file, configuration or external state.' if readonly else ''),
              '## The work', f"Work: {path_text(mem, bid)}", f"Purpose: {b.get('purpose', '')}",
              f"Working directory: {b.get('working_dir', '')}",
-             '## Rules in force (the user\'s words; newer ones replaced older ones)', pinned(mem, bid) or '- (none)',
+             '## Rules in force (the user\'s words; newer ones replaced older ones)', pinned(mem, bid, about=about, embed=embed) or '- (none)',
+             *(["## What you asked earlier in this work that still holds (your words)", kept(mem, bid)] if kept(mem, bid) else []),
              "## This work so far (oldest first; folded parts can be asked for by their #number)", unfolded(mem, bid),
              *(["## Works this one builds on (their latest; their rules do not apply here unless listed above)",
                 NL.join(card(mem, u) + NL + recent_of(mem, u) for u in b.get('builds_on') or [] if mem.branch(u))] if b.get('builds_on') else []),
@@ -208,7 +242,7 @@ def sub_input_new(mem, bid, words, *, readonly=False):
     return NL.join(parts)
 
 
-def sub_forward(mem, sid, words):
+def sub_forward(mem, sid, words, *, embed=None):
     """What a reused sub conversation receives: the words, the rules pinned since its last input, and what was said in the
     main conversation since then (for understanding the words only)."""
     s = mem.sub(sid) or {}
@@ -218,7 +252,7 @@ def sub_forward(mem, sid, words):
                              (s.get('rules_seen', 0),)).fetchone()
     if changed:                                   # set, replaced, withdrawn or restored since: the whole current set, which wins
         parts += ['## The rules have changed since your last input; these are the rules in force now (they win over earlier ones)',
-                  pinned(mem, s.get('branch')) or '- (none: earlier rules no longer apply)']
+                  pinned(mem, s.get('branch'), about=words, embed=embed) or '- (none: earlier rules no longer apply)']
     other = [e for e in mem.entries(kinds=('user', 'ctm'), after=s.get('seen', 0)) if not e.get('route')
              and not any(a['data'].get('branch') == s.get('branch') for a in mem.assignments(e['id']))][-RECENT_TURNS:]
     if other:

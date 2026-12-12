@@ -12,17 +12,20 @@ from . import judge as J
 from . import views as V
 from .memory import Memory
 
+NL = '\n'
 CONTINUE = 'Continue.'
 PROXY_HEAD = "(CTM's answer, from what the user said before) "
 MAX_CONTINUES = 3          # automatic continues in a row without the user; then the user is told
 ACTIVE = ('new', 'working', 'waiting', 'idle', 'interrupted')
+RULES_SHOWN = 30          # rules in force shown to the rules judgment: the ones closest in meaning to the message when there are more
 MODELS = {'assign': 'gemini-4-argon', 'fold': 'gemini-4-argon', 'rules': 'gemini-3.8-flash', 'answer': 'gemini-3.8-flash'}   # as measured for ctm2's delivery, progress, memory and query roles
 
 
 class Fold:
-    def __init__(self, mem: Memory, subs, *, model=None, models=None, clock=time.time, assign_prompt=None):
-        """assign_prompt: a candidate assign prompt under evaluation (None: the current one)."""
-        self.mem, self.subs, self.clock, self.assign_prompt = mem, subs, clock, assign_prompt
+    def __init__(self, mem: Memory, subs, *, model=None, models=None, clock=time.time, assign_prompt=None, embed=None):
+        """assign_prompt: a candidate assign prompt under evaluation (None: the current one). embed(texts) -> vectors: used to
+        show the rules judgment the rules in force closest in meaning to the message when there are many."""
+        self.mem, self.subs, self.clock, self.assign_prompt, self.embed = mem, subs, clock, assign_prompt, embed
         self.models = dict(MODELS, **({r: model for r in MODELS} if model else {}), **(models or {}))
         self.current = None                          # the branch the conversation was last about
 
@@ -96,12 +99,12 @@ class Fold:
         live = [s for s in m.subs(bid) if s.get('state') in ACTIVE and not s.get('readonly')]
         reuse = live and not fresh and not readonly and b.get('status') not in ('done', 'abandoned')   # closed by the user
         if reuse:
-            sid = live[-1]['id']; text = V.sub_forward(m, sid, words); new = False
+            sid = live[-1]['id']; text = V.sub_forward(m, sid, words, embed=self.embed); new = False
         else:
             if fresh:
                 for s in live: m.set_sub(s['id'], at=at, state='ended', why='a new sub conversation took over')
             sid = m.set_sub(None, at=at, branch=bid, state='new', readonly=readonly)
-            text = V.sub_input_new(m, bid, words, readonly=readonly); new = True
+            text = V.sub_input_new(m, bid, words, readonly=readonly, embed=self.embed); new = True
         did = m.add_entry('dispatch', text, at=at, sub=sid, branch=bid, user_entry=eid, words=words)
         m.assign(did, bid, source='ctm', at=at)
         rules_seen = m.db.execute('select max(id) from facts').fetchone()[0] or 0
@@ -145,6 +148,15 @@ class Fold:
         in_force = [{'id': r['id'], 'type': r.get('type'), 'polarity': r.get('polarity'), 'scope': r.get('scope'),
                      'work': r.get('branch'), 'text': r.get('text')}
                     for r in m.rules() if r.get('scope') == 'global' or r.get('branch') in paths or str(r.get('scope', '')).startswith('object:')]
+        if len(in_force) > RULES_SHOWN:              # many rules: the ones a new statement could change are those close in meaning
+            if self.embed:
+                import numpy as np
+                v = np.array(self.embed([e['text'][:2000]] + [(r['text'] or '')[:500] for r in in_force]), dtype=float)
+                v /= np.linalg.norm(v, axis=1, keepdims=True) + 1e-9
+                order = np.argsort(-(v[1:] @ v[0]))[:RULES_SHOWN]
+                in_force = [in_force[i] for i in sorted(order)]
+            else:
+                in_force = in_force[-RULES_SHOWN:]
         payload = {'message': e['text'], 'parts': went, 'works': {b: V.path_text(m, b) for b in branches},
                    'rules in force': in_force, 'recent conversation': V.recent(m, before=eid)}
         out, _ = J.rules(payload, model=self.models['rules'])
@@ -169,14 +181,20 @@ class Fold:
         bid = s.get('branch')
         rid = m.add_entry('return', reply, at=at, sub=sid, branch=bid, files=list(files))
         m.assign(rid, bid, source='sub', at=at)
-        last = (m.entries(kinds=('dispatch',), newest=True, limit=50) or [])
-        asked = next((d.get('words') for d in last if d.get('sub') == sid), '')
-        payload = {'work': V.card(m, bid, now=at), 'rules in force': V.pinned(m, bid) or '(none)',
-                   'what the user asked': asked, 'reply': reply, 'files changed': list(files),
+        prev = [e['id'] for e in m.branch_entries(bid, kinds=('return',)) if e['id'] != rid]
+        words = [{'entry': e['id'], 'words': NL.join(e.get('parts') or []) or e['text']}
+                 for e in m.branch_entries(bid, kinds=('user',)) if e['id'] > (prev[-1] if prev else 0)]
+        payload = {'work': V.card(m, bid, now=at), 'rules in force': V.pinned(m, bid, embed=self.embed) or '(none)',
+                   "the user's words in this episode": words, 'kept from earlier episodes': V.kept(m, bid) or '(none)',
+                   'reply': reply, 'files changed': list(files),
                    'tool calls (the record of what the agent actually ran)': list(tools)[:60]}
         out, _ = J.fold(payload, model=self.models['fold'])
         kind = out.get('kind') or 'progress'
-        m.add_fact('fold', rid, {k: out.get(k) for k in ('done', 'changed', 'verified', 'open', 'failed', 'findings', 'kind')}, source='ctm', at=at)
+        ids = {w['entry'] for w in words}
+        lasting = [{'entry': x.get('entry'), 'text': x.get('text')} for x in out.get('lasting') or []
+                   if isinstance(x, dict) and x.get('text') and x.get('entry') in ids]       # only this episode's own words
+        m.add_fact('fold', rid, dict({k: out.get(k) for k in ('done', 'changed', 'verified', 'open', 'failed', 'findings', 'kind', 'no_longer')},
+                                     lasting=lasting), source='ctm', at=at)
         if kind == 'continue' and not s.get('readonly') and (s.get('continues') or 0) < MAX_CONTINUES:
             did = m.add_entry('dispatch', CONTINUE, at=at, sub=sid, branch=bid, words=CONTINUE, auto=True)
             m.assign(did, bid, source='ctm', at=at)
