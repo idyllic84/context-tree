@@ -1,6 +1,6 @@
 # CTM-Fold: One Main Conversation, Folded
 
-Status: implemented and tested offline (2026-11-26), not yet used for real work; see section 9. The mainline `ctm2` stays as it is.
+Status: implemented, tested offline and run once with real pi sub conversations and models (2026-11-26); not yet used for real work; see sections 8 and 9. The mainline `ctm2` stays as it is.
 
 ## 1. Why
 
@@ -146,6 +146,11 @@ the window's start as the warm start). Two annotators (opus, terra) labelled eac
   messages between two working works are asked about or guessed (asking is counted apart; it is the intended behaviour).
 
 Data, labels and scripts stay outside Git (`research/fold-replay`).
+
+Run with real pi sub conversations and models (a scratch directory, five messages: a new work, a follow-up that also set a rule,
+a question about the rule, an unrelated new work, back to the first): all five handled as intended; handling a message took
+5.6-9.0 s, the work 12-24 s; the rule was pinned (object scope) and reached the reused sub conversation with its next input,
+together with what was said about the other work in between; the question was answered from the record without an agent.
 
 ## 9. Implementation and status
 

@@ -117,7 +117,7 @@ def recent(mem, n=RECENT_TURNS, before=None):
     users = mem.entries(kinds=('user',), before=before, limit=n, newest=True)
     if not users: return '(none)'
     start = users[-1]['id']
-    es = mem.entries(kinds=('user', 'ctm'), after=start - 1, before=before)
+    es = [e for e in mem.entries(kinds=('user', 'ctm'), after=start - 1, before=before) if not e.get('route')]   # where it went is shown on the message
     out = []
     for e in es:
         to = sorted({a['data'].get('branch') or 'CTM' for a in mem.assignments(e['id'])}) if e['kind'] == 'user' else []
@@ -179,8 +179,8 @@ def sub_forward(mem, sid, words):
     if changed:                                   # set, replaced, withdrawn or restored since: the whole current set, which wins
         parts += ['## The rules have changed since your last input; these are the rules in force now (they win over earlier ones)',
                   pinned(mem, s.get('branch')) or '- (none: earlier rules no longer apply)']
-    other = [e for e in mem.entries(kinds=('user', 'ctm'), after=s.get('seen', 0))
-             if not any(a['data'].get('branch') == s.get('branch') for a in mem.assignments(e['id']))][-RECENT_TURNS:]
+    other = [e for e in mem.entries(kinds=('user', 'ctm'), after=s.get('seen', 0)) if not e.get('route')
+             and not any(a['data'].get('branch') == s.get('branch') for a in mem.assignments(e['id']))][-RECENT_TURNS:]
     if other:
         parts += ['## Said in the conversation since your last input (other works; only to understand the words above)',
                   NL.join(_entry_text(e) for e in other)]

@@ -124,7 +124,7 @@ def test_interleaving_move_undo_answer_look():
     b = 'B2'; sb = subs.sent[-1]['sid']
     # interleaving: back to the first work, its sub conversation continues and sees what was said elsewhere
     say(f, sc, 'Mention the new uploader too', [{'text': 'all', 'to': a, 'do': 'send'}])
-    assert subs.sent[-1]['sid'] == sa and 'Fix the login bug' in subs.sent[-1]['text']
+    assert subs.sent[-1]['sid'] == sa and 'Fix the login bug' in subs.sent[-1]['text'] and '→ B2' not in subs.sent[-1]['text']   # no routing lines
     # a message given to the wrong work is moved: the wrong sub conversation is told, the right one receives it
     r = say(f, sc, 'Use the staging database for it', [{'text': 'all', 'to': a, 'do': 'send'}])
     out = f.move(r['entry'], b)                                     # its sub conversation is working on it: told at once
