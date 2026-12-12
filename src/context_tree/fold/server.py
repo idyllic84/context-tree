@@ -34,6 +34,10 @@ def make_handler(app):
             elif p == '/api/conversation': self._json({'entries': app.call(app.conversation)})
             elif p == '/api/tree': self._json(app.call(app.tree))
             elif p.startswith('/api/branch/'): self._json(app.call(lambda: app.branch(p.split('/')[-1])))
+            elif p.startswith('/api/session/'):
+                q = dict(x.split('=', 1) for x in (self.path.split('?', 1)[1].split('&') if '?' in self.path else []) if '=' in x)
+                self._json(app.call(lambda: app.session(p.split('/')[-1], before=q.get('before'))))
+            elif p.startswith('/api/entry/'): self._json(app.call(lambda: app.entry_text(p.split('/')[-1])))
             elif p == '/api/status': self._json(app.status())
             elif p == '/api/events': self._events()
             else: self._json({'error': 'not found'}, 404)

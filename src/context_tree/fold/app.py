@@ -251,9 +251,65 @@ class FoldApp:
                             + (f" (replaces {', '.join(x['data'].get('replaced') or [])})" if x['data'].get('replaced') else ''), 'undo': True})
         live = m._current_ids()
         for c in changes: c['current'] = c['fact'] in live
-        return {'branch': b, 'path': [{'id': x, 'title': (m.branch(x) or {}).get('title')} for x in reversed(m.path(bid))],
+        return {'branch': b, 'kept': V.kept(m, bid), 'path': [{'id': x, 'title': (m.branch(x) or {}).get('title')} for x in reversed(m.path(bid))],
                 'children': [{'id': c, 'title': (m.branch(c) or {}).get('title')} for c in m.children(bid)],
                 'history': hist, 'rules': rules, 'subs': subs, 'changes': sorted(changes, key=lambda c: -c['at'])}
+
+    RANK = {'full': 7, 'own reply': 7, 'words': 7, 'kept': 6, 'shortened': 5, 'folded': 4, 'nearby': 3, 'recent': 3, 'line': 2, 'counted': 1}
+
+    def session(self, bid, before=None, limit=300):
+        """A work's record as a session, with the fold structure: how each entry appears in the last input sent to the work's
+        sub conversation (`last`), and what that sub conversation has seen in all its inputs and its own replies (`has`, the most
+        complete form wins; pi's own compaction of the session is not visible here). The inputs' sections and sizes."""
+        m = self.mem
+        b = m.branch(bid)
+        if not b: return {'error': 'no such work'}
+        es = m.branch_entries(bid)
+        sent = [e for e in es if e['kind'] == 'dispatch' and e.get('shown')]
+        last = sent[-1] if sent else None
+        last_lv = {k: v for k, v in ((last or {}).get('shown') or {}).items() if not k.startswith('_')}
+        has = {}
+        if last:
+            mine = [d for d in sent if d.get('sub') == last.get('sub')]
+            for d in mine:
+                for k, v in (d.get('shown') or {}).items():
+                    if not k.startswith('_') and self.RANK.get(v, 0) > self.RANK.get(has.get(k), 0): has[k] = v
+            for e in es:
+                if e['kind'] == 'return' and e.get('sub') == last.get('sub'): has[str(e['id'])] = 'own reply'
+        kept_ids = {line.split(']')[0][3:] for line in V.kept(m, bid).split('\n') if line.startswith('- [#')}
+        total = len(es)
+        if before: es = [e for e in es if e['id'] < int(before)]
+        more, es = len(es) > limit, es[-limit:]
+        out = []
+        for e in es:
+            k = str(e['id'])
+            x = {'id': e['id'], 'kind': e['kind'], 'at': e['at'], 'last': last_lv.get(k), 'has': has.get(k), 'kept': k in kept_ids}
+            if e['kind'] == 'dispatch':
+                sh = e.get('shown') or {}
+                x.update(sub=e.get('sub'), new=e.get('new'), readonly=e.get('readonly'), auto=bool(e.get('auto') or e.get('proxy')),
+                         words=(e.get('words') or '')[:300], chars=len(e['text']), sections=sh.get('_sections'), rules=sh.get('_rules'))
+            else:
+                x.update(text=e['text'], parts=e.get('parts'), fold=m.fold(e['id']) if e['kind'] == 'return' else None,
+                         relay=e.get('relay'), route=e.get('route'))
+            out.append(x)
+        info = None
+        if last:
+            sh = last.get('shown') or {}
+            first = next((d for d in sent if d.get('sub') == last.get('sub') and d.get('new')), None)
+            levels = {}
+            for v_ in last_lv.values(): levels[v_] = levels.get(v_, 0) + 1
+            hv = {}
+            for v_ in has.values(): hv[v_] = hv.get(v_, 0) + 1
+            info = {'entry': last['id'], 'at': last['at'], 'sub': last.get('sub'), 'new': last.get('new'), 'chars': len(last['text']),
+                    'sections': sh.get('_sections'), 'rules': sh.get('_rules') or ((first or {}).get('shown') or {}).get('_rules'),
+                    'levels': levels, 'has_levels': hv, 'inputs': len([d for d in sent if d.get('sub') == last.get('sub')]),
+                    'first': {'entry': first['id'], 'at': first['at'], 'chars': len(first['text']), 'sections': (first.get('shown') or {}).get('_sections')} if first and first is not last else None,
+                    'sub_state': (m.sub(last.get('sub')) or {}).get('state')}
+        return {'branch': {'id': bid, 'title': b.get('title')}, 'entries': out, 'more': more, 'total': total, 'sent': info}
+
+    def entry_text(self, eid):
+        e = self.mem.entry(int(eid))
+        return {'id': e['id'], 'kind': e['kind'], 'text': e['text']} if e else {'error': 'no such entry'}
 
     def status(self):
         return {'working': self.subs.working() if hasattr(self.subs, 'working') else []}

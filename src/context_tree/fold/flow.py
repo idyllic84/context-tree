@@ -98,14 +98,15 @@ class Fold:
         b = m.branch(bid)
         live = [s for s in m.subs(bid) if s.get('state') in ACTIVE and not s.get('readonly')]
         reuse = live and not fresh and not readonly and b.get('status') not in ('done', 'abandoned')   # closed by the user
+        shown = {str(eid): 'words'}                 # how each entry appears in this input (the page shows the last one sent)
         if reuse:
-            sid = live[-1]['id']; text = V.sub_forward(m, sid, words, embed=self.embed); new = False
+            sid = live[-1]['id']; text = V.sub_forward(m, sid, words, embed=self.embed, shown=shown); new = False
         else:
             if fresh:
                 for s in live: m.set_sub(s['id'], at=at, state='ended', why='a new sub conversation took over')
             sid = m.set_sub(None, at=at, branch=bid, state='new', readonly=readonly)
-            text = V.sub_input_new(m, bid, words, readonly=readonly, embed=self.embed); new = True
-        did = m.add_entry('dispatch', text, at=at, sub=sid, branch=bid, user_entry=eid, words=words)
+            text = V.sub_input_new(m, bid, words, readonly=readonly, embed=self.embed, shown=shown); new = True
+        did = m.add_entry('dispatch', text, at=at, sub=sid, branch=bid, user_entry=eid, words=words, new=new, readonly=readonly, shown=shown)
         m.assign(did, bid, source='ctm', at=at)
         rules_seen = m.db.execute('select max(id) from facts').fetchone()[0] or 0
         info = self.subs.send(sid, text, new=new, cwd=b.get('working_dir') or None, readonly=readonly) or {}

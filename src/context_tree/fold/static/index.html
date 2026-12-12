@@ -6,7 +6,24 @@
 <style>
   :root { --bg:#16181d; --panel:#1d2026; --line:#2c3038; --fg:#d8dbe0; --dim:#8b919c; --acc:#4c8dff; --warn:#e0a84c; --ok:#58b87a; --bad:#e06464; }
   * { box-sizing: border-box; }
-  body { margin:0; height:100vh; display:grid; grid-template-columns: 300px 1fr 440px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  body { margin:0; height:100vh; display:grid; grid-template-columns: 520px 1fr 400px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  #left { display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--line); }
+  #treebox { flex:0 0 32%; display:flex; flex-direction:column; min-height:0; border-bottom:1px solid var(--line); }
+  #sessbox { flex:1; display:flex; flex-direction:column; min-height:0; }
+  .seg button.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .struct { background:#191c22; border:1px solid var(--line); border-radius:6px; padding:6px 8px; margin-bottom:8px; font-size:12px; }
+  .struct .bar { display:inline-block; height:8px; background:#3b5a8c; border-radius:2px; vertical-align:middle; margin-right:6px; }
+  .band { margin:8px 0; border-radius:6px; border:1px solid var(--line); }
+  .band > .bh { padding:4px 8px; cursor:pointer; font-size:12px; color:#c8ccd4; display:flex; gap:6px; align-items:center; }
+  .band.full > .bh { background:#1f3a2a; } .band.folded > .bh { background:#2a3220; } .band.line > .bh { background:#2b2b24; }
+  .band.counted > .bh { background:#26262a; } .band.none > .bh { background:#2a2222; }
+  .band .bb { padding:2px 8px 6px; } .band.closed .bb { display:none; }
+  .ep { border-left:2px solid #333944; margin:6px 0; padding-left:6px; }
+  .en { margin:3px 0; padding:4px 6px; border-radius:4px; white-space:pre-wrap; word-break:break-word; font-size:12.5px; }
+  .en.lv-full, .en.lv-words, .en.lv-own { background:rgba(76,141,255,.18); } .en.lv-kept { background:rgba(224,168,76,.16); outline:1px solid rgba(224,168,76,.5); }
+  .en.lv-shortened, .en.lv-folded { background:rgba(76,141,255,.09); } .en.lv-line, .en.lv-nearby, .en.lv-recent { background:rgba(76,141,255,.04); }
+  .en.lv-counted { opacity:.75; } .en.lv-none { opacity:.55; }
+  .en .lb { font-size:11px; color:#9fb3d6; margin-right:6px; } .en.disp { color:#8fb0e8; font-size:12px; }
   .col { display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--line); }
   .head { padding:8px 10px; border-bottom:1px solid var(--line); display:flex; gap:6px; align-items:center; }
   .head b { flex:1; }
@@ -37,7 +54,11 @@
 </style>
 </head>
 <body>
-<div class="col"><div class="head"><b>Works</b><button id="new">New</button></div><div class="scroll" id="tree"></div></div>
+<div id="left">
+  <div id="treebox"><div class="head"><b>Works</b><button id="new">New</button></div><div class="scroll" id="tree"></div></div>
+  <div id="sessbox"><div class="head"><b id="stitle">Session</b><span class="seg"><button id="m-has" class="on" title="What the work's sub conversation has: everything in all its inputs and its own replies">What the agent has</button><button id="m-last" title="Only the last input sent">Last input</button></span></div>
+    <div class="scroll" id="sess"><div class="meta">Select a work to see its session and how it was folded into the agent's context.</div></div></div>
+</div>
 <div class="col"><div class="head"><b>Conversation with CTM</b><span id="chip"></span></div><div class="scroll" id="conv"></div>
   <div id="box"><textarea id="input" placeholder="Talk to CTM (Enter to send, Shift+Enter for a new line)"></textarea><button class="primary" id="send">Send</button></div></div>
 <div class="col"><div class="head"><b id="ptitle">Work</b></div><div class="scroll" id="page"><div class="meta">Select a work on the left.</div></div></div>
@@ -118,12 +139,91 @@ async function openWork(id) {
     <div class="meta">${esc(b.status)} · ${esc(b.working_dir || 'no working directory')} · ${esc(id)}</div>
     <div style="margin:6px 0;display:flex;gap:6px;flex-wrap:wrap"><button class="primary" data-sendhere>Send here</button><button data-rename>Rename…</button>
       <button data-status>Status…</button><button data-parent>Move under…</button>${b.status === 'working' ? '<button data-stop>Stop</button>' : ''}</div>
-    <h4>Rules in force here</h4>${rules}<h4>History (folded replies open on click)</h4>${hist}<h4>Sub conversations</h4>${subs}
+    <h4>Rules in force here</h4>${rules}${p.kept ? `<h4>Your words that still hold (always given in full)</h4><div class="li">${esc(p.kept)}</div>` : ''}<h4>Sub conversations</h4>${subs}
     <h4>How this work was organized</h4>${changes}`;
   for (const d of $('#page').querySelectorAll('details[data-key]')) if (opened.has(d.dataset.key)) d.open = true;
   $('#page').scrollTop = top;
   loadTree();
 }
+// ---- the session of the selected work, with its fold structure ------------------------------------------------------------
+let smode = 'has', sdata = null;
+const bandState = new Map(), openedS = new Set();       // what the user opened or closed stays so when the session is redrawn
+const LV = {full: ['in full', 'full'], words: ['your words this time', 'words'], 'own reply': ['its own reply', 'own'], kept: ['still holds: always in full', 'kept'],
+            shortened: ['your words, shortened', 'shortened'], folded: ['folded: the summary', 'folded'], line: ['one line', 'line'], counted: ['counted only', 'counted'],
+            nearby: ['as a nearby work', 'nearby'], recent: ['in the recent conversation', 'recent']};
+const TIER = (lv) => !lv ? 'none' : ['full', 'words', 'own reply', 'kept'].includes(lv) ? 'full' : ['folded', 'shortened', 'nearby', 'recent'].includes(lv) ? 'folded' : lv === 'line' ? 'line' : 'counted';
+const TIERNAME = {full: 'In full', folded: 'Folded (summaries; open any for the full text)', line: 'One line each', counted: 'Counted only (named as a range)', none: 'Not in the agent\'s context'};
+const RANKT = {full: 4, folded: 3, line: 2, counted: 1, none: 0};
+async function loadSession(id) {
+  if (!id) return;
+  sdata = await api('/api/session/' + id);
+  renderSession();
+}
+function renderSession() {
+  const d = sdata; if (!d) return;
+  if (d.error) { $('#sess').innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
+  $('#stitle').textContent = 'Session: ' + d.branch.title;
+  const key = smode === 'has' ? 'has' : 'last';
+  const s = d.sent;
+  let head = '<div class="struct">';
+  if (!s) head += '<div class="meta">Nothing has been sent to an agent for this work yet.</div>';
+  else {
+    const secs = (s.sections || []), max = Math.max(1, ...secs.map((x) => x.chars));
+    const r = s.rules || {};
+    const lv = smode === 'has' ? s.has_levels : s.levels;
+    head += `<div><b>${esc(s.sub)}</b> (${esc(s.sub_state || '')}) · ${s.inputs} input${s.inputs === 1 ? '' : 's'} · last: ${s.new ? 'a new sub conversation' : 'continued'} ${fmt(s.at)} · ${s.chars.toLocaleString()} characters
+        <button class="link" data-input="${s.entry}">view the last input</button>${s.first ? `<button class="link" data-input="${s.first.entry}">view its first input</button>` : ''}</div>`;
+    if (s.first) head += `<div class="meta">The agent continues its session: it holds its first input (${s.first.chars.toLocaleString()} characters) and everything since; pi may have compacted it, which CTM cannot see.</div>`;
+    head += '<div style="margin-top:4px">' + secs.map((x) => `<div><span class="bar" style="width:${Math.max(2, 160 * x.chars / max)}px"></span>${esc(x.name)} <span class="meta">${x.chars.toLocaleString()}</span></div>`).join('') + '</div>';
+    if (r.own !== undefined) head += `<div class="meta" style="margin-top:4px">Rules given: ${r.own} of this work · ${(r['above'] || [0, 0])[0]} of ${(r['above'] || [0, 0])[1]} from works above · ${(r['global and object'] || [0, 0])[0]} of ${(r['global and object'] || [0, 0])[1]} global and object (${esc(r['chosen by'] || '')})</div>`;
+    head += `<div class="meta">${smode === 'has' ? 'What the agent has' : 'In the last input'}: ` + Object.entries(lv || {}).map(([k, n]) => `${esc((LV[k] || [k])[0])} ${n}`).join(' · ') + '</div>';
+  }
+  head += '</div>';
+  // episodes: the user's words, inputs, CTM's words and the return that closes them
+  const eps = []; let cur = [];
+  for (const e of d.entries) { cur.push(e); if (e.kind === 'return') { eps.push(cur); cur = []; } }
+  if (cur.length) eps.push(cur);
+  const tierOf = (ep) => {                         // an episode is as folded as its return (or, still open, as its first words)
+    const r = ep.find((e) => e.kind === 'return') || ep.find((e) => e.kind !== 'dispatch');
+    const lv = r ? r[key] : null;
+    return lv === 'kept' ? 'full' : TIER(lv);
+  };
+  const bands = [];
+  for (const ep of eps) { const t = tierOf(ep); if (bands.length && bands[bands.length - 1].t === t) bands[bands.length - 1].eps.push(ep); else bands.push({t, eps: [ep]}); }
+  const entry = (e) => {
+    if (e.kind === 'dispatch') return `<div class="en disp">→ input to ${esc(e.sub)} (${e.auto ? 'automatic' : e.new ? 'new' : 'continued'}${e.readonly ? ', read-only' : ''}) · ${e.chars.toLocaleString()} characters · ${fmt(e.at)} <button class="link" data-input="${e.id}">view</button></div>`;
+    const lv = e[key], cls = lv ? (LV[lv] || [lv, lv])[1] : 'none';
+    const lab = `<span class="lb">#${e.id} ${({user: 'you', ctm: 'CTM', return: 'agent', note: 'note'})[e.kind] || e.kind} · ${lv ? esc((LV[lv] || [lv])[0]) : 'not given'}${e.kept && lv !== 'kept' ? ' · still holds' : ''}</span>`;
+    let body = esc((e.parts || []).length ? e.parts.join('\n') : e.text || '');
+    if (e.kind === 'return' && e.fold) {
+      const f = e.fold;
+      body = `${esc(f.done || '')}${f.changed ? '\nchanged: ' + esc(Array.isArray(f.changed) ? f.changed.join(', ') : f.changed) : ''}${(f.open || []).length ? '\nopen: ' + esc(f.open.join('; ')) : ''}${(f.lasting || []).length ? '\nmarked as still holding: ' + esc(f.lasting.map((x) => '#' + x.entry).join(', ')) : ''}`
+        + `<details data-k="r${e.id}"${openedS.has('r' + e.id) ? ' open' : ''}><summary>the full reply</summary>${esc(e.text)}</details>`;
+    }
+    return `<div class="en lv-${cls}">${lab}${body}</div>`;
+  };
+  const html = bands.map((b) => {
+    const n = b.eps.length, first = b.eps[0][0].id, last = b.eps[n - 1][b.eps[n - 1].length - 1].id;
+    const bk = `${b.t}:${first}`, closed = (bandState.has(bk) ? !bandState.get(bk) : ['line', 'counted'].includes(b.t)) ? ' closed' : '';
+    return `<div class="band ${b.t}${closed}" data-band="${bk}"><div class="bh">▸ <b>${TIERNAME[b.t]}</b> <span class="meta">${n} episode${n === 1 ? '' : 's'} · #${first}–#${last}</span></div>
+      <div class="bb">${b.eps.map((ep) => `<div class="ep">${ep.map(entry).join('')}</div>`).join('')}</div></div>`;
+  }).join('');
+  const top = $('#sess').scrollTop;
+  $('#sess').innerHTML = head + (d.more ? `<div class="meta">${(d.total - d.entries.length).toLocaleString()} earlier entries are not loaded.</div>` : '') + (html || '<div class="meta">No entries yet.</div>');
+  $('#sess').scrollTop = top;
+}
+$('#sess').addEventListener('click', async (e) => {
+  const h = e.target.closest('.bh'); if (h) { const b = h.parentElement; b.classList.toggle('closed'); bandState.set(b.dataset.band, !b.classList.contains('closed')); return; }
+  const b = e.target.closest('[data-input]'); if (!b) return;
+  const x = await api('/api/entry/' + b.dataset.input);
+  const d = document.createElement('dialog'); d.style.width = '900px';
+  d.innerHTML = `<b>The input sent (#${x.id})</b> <button data-close>Close</button><pre style="white-space:pre-wrap;max-height:75vh;overflow:auto">${esc(x.text || x.error)}</pre>`;
+  document.body.appendChild(d); d.querySelector('[data-close]').onclick = () => { d.close(); d.remove(); }; d.showModal();
+});
+$('#sess').addEventListener('toggle', (e) => { const k = e.target.dataset && e.target.dataset.k; if (k) e.target.open ? openedS.add(k) : openedS.delete(k); }, true);
+$('#m-has').onclick = () => { smode = 'has'; $('#m-has').classList.add('on'); $('#m-last').classList.remove('on'); renderSession(); };
+$('#m-last').onclick = () => { smode = 'last'; $('#m-last').classList.add('on'); $('#m-has').classList.remove('on'); renderSession(); };
+
 function pick(heading) {
   return new Promise((resolve) => {
     const d = document.createElement('dialog');
@@ -146,7 +246,7 @@ async function send() {
 }
 $('#send').onclick = send;
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-$('#tree').onclick = (e) => { const t = e.target.closest('[data-id]'); if (t) openWork(t.dataset.id); };
+$('#tree').onclick = (e) => { const t = e.target.closest('[data-id]'); if (t) { openWork(t.dataset.id); loadSession(t.dataset.id); } };
 $('#chip').onclick = (e) => { if (e.target.id === 'unsel') { selection = null; loadTree(); } };
 $('#new').onclick = async () => { const t = prompt('Title of the new work'); if (!t) return; const r = await op('branch', {title: t}); if (r.id) openWork(r.id); };
 $('#conv').onclick = async (e) => {
@@ -160,7 +260,7 @@ $('#conv').onclick = async (e) => {
 };
 $('#page').onclick = async (e) => {
   const t = e.target.closest('button, a'); if (!t || !viewing) return; const d = t.dataset;
-  if (d.open) return openWork(d.open);
+  if (d.open) { loadSession(d.open); return openWork(d.open); }
   if (t.hasAttribute('data-sendhere')) { selection = viewing; return loadTree(); }
   if (t.hasAttribute('data-rename')) { const v = prompt('New title', $('#ptitle').textContent); if (v) await op('branch', {id: viewing, title: v}); }
   if (t.hasAttribute('data-status')) { const v = prompt('Status: open, working, waiting, reported done, done, paused, stopped, abandoned'); if (v) await op('branch', {id: viewing, status: v}); }
@@ -172,7 +272,7 @@ $('#page').onclick = async (e) => {
   refresh();
 };
 let pending = null;
-function refresh() { clearTimeout(pending); pending = setTimeout(() => { loadConv(); loadTree(); if (viewing) openWork(viewing); }, 150); }
+function refresh() { clearTimeout(pending); pending = setTimeout(() => { loadConv(); loadTree(); if (viewing) { openWork(viewing); loadSession(viewing); } }, 150); }
 new EventSource('/api/events').onmessage = (m) => { const ev = JSON.parse(m.data); if (ev.type === 'error') console.warn(ev.text); refresh(); };
 refresh();
 </script>

@@ -236,7 +236,7 @@ guidance; structure maintenance (Goals, parents, merge proposals); milestones of
 | `flow.py` | A user message (recorded first, then handled, so a failed handling can be repeated), a return (folded, relayed or continued), corrections (move, undo) |
 | `runtime.py` | Sub conversations as pi RPC sessions; one modifying sub conversation per working directory |
 | `report.py` | The usage report from `events.jsonl`: waiting time, model use per role, corrections by kind, questions answered for the user, where the user went around CTM |
-| `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: conversation, works, a work's page with rules, history (folded replies open on click), sub conversations (continue in pi directly), how the work was organized (undo) |
+| `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: conversation; works; the selected work's session with its fold structure (each input records how every entry appeared in it - in full, folded, one line, counted, still holding; the panel shows the last input's sections and sizes and how its rules were chosen, groups the episodes by how they were folded, and switches between what the work's agent has seen in all its inputs and the last input only; any input can be read as sent); a work's page with rules, the words that still hold, sub conversations (continue in pi directly) and how the work was organized (undo) |
 
 Run: `python -m context_tree.fold --root <directory> [--port 8766] [--open]` (the directory is private: keep it outside Git).
 Not losing work, as in the pilot: memory copied at every start and daily (14 kept); sub conversations cut off by a stop are listed

@@ -76,12 +76,18 @@ def _entry_text(e, parts=None):
     return f"[#{e['id']} {who}] {body}"
 
 
-def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, mid_episodes=MID_EPISODES, handles=HANDLES, since=None):
+def mark(shown, eid, level):
+    """Record how an entry appears in the context being built (the page highlights the last one sent)."""
+    if shown is not None and str(eid) not in shown: shown[str(eid)] = level
+
+
+def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, mid_episodes=MID_EPISODES, handles=HANDLES, since=None, shown=None):
     """The branch's own entries, oldest first, at a resolution that falls with distance (counted in returns after the entry):
     the latest episodes in original text; the ones before as the user's words and the folds of returns; earlier ones one line
     each (a handle: the entry number and its start); the earliest as one line naming the range. Everything can be asked for by
     its #number. Dispatch inputs are not repeated (they are built from these)."""
-    es = [e for e in mem.branch_entries(bid) if e['kind'] != 'dispatch' and (since is None or e['id'] > since)]
+    es = [e for e in mem.branch_entries(bid) if e['kind'] != 'dispatch' and not e.get('relay')   # relays repeat their returns
+          and (since is None or e['id'] > since)]
     rets = [e['id'] for e in es if e['kind'] == 'return']
     after = lambda eid: sum(1 for r in rets if r > eid)            # returns after this entry: its distance
     out, hs = [], []
@@ -89,8 +95,9 @@ def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, mid_episodes=MID_EPISODES
         n = after(e['id'])                         # an entry and the return that closes its episode are at the same distance
         d = n if e['kind'] == 'return' else max(n - 1, 0)
         if d < full_episodes:
-            out.append(_entry_text(e, e.get('parts')))
+            out.append(_entry_text(e, e.get('parts'))); mark(shown, e['id'], 'full')
         elif d < full_episodes + mid_episodes:
+            mark(shown, e['id'], 'folded' if e['kind'] == 'return' else 'full' if len(NL.join(e.get('parts') or []) or e['text']) <= 600 else 'shortened')
             if e['kind'] == 'return':
                 f = mem.fold(e['id']) or {}
                 summary = '; '.join(x for x in [f.get('done'), ('changed: ' + (f['changed'] if isinstance(f['changed'], str) else ', '.join(f['changed']))) if f.get('changed') else '',
@@ -103,15 +110,16 @@ def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, mid_episodes=MID_EPISODES
             f = mem.fold(e['id']) if e['kind'] == 'return' else None
             head = ((f or {}).get('done') or e['text']) if e['kind'] == 'return' else (NL.join(e.get('parts') or []) or e['text'])
             who = {'user': 'user', 'ctm': 'CTM', 'return': 'result', 'note': 'note'}.get(e['kind'], e['kind'])
-            hs.append(f"[#{e['id']} {who}] {' '.join(head.split())[:90]}")
+            hs.append((e['id'], f"[#{e['id']} {who}] {' '.join(head.split())[:90]}"))
             out.append(None)                         # placeholder: handles are placed together, in order, before the rest
     if hs:
         lead = []
         if len(hs) > handles:
-            first, last = hs[0].split(']')[0][2:].split()[0], hs[-handles - 1].split(']')[0][2:].split()[0]
-            lead.append(f"(earlier: {len(hs) - handles} entries, {first} to {last}; ask for any by its number)")
+            lead.append(f"(earlier: {len(hs) - handles} entries, #{hs[0][0]} to #{hs[-handles - 1][0]}; ask for any by its number)")
+            for i, _ in hs[:-handles]: mark(shown, i, 'counted')
             hs = hs[-handles:]
-        out = lead + hs + [x for x in out if x is not None]
+        for i, _ in hs: mark(shown, i, 'line')
+        out = lead + [h for _, h in hs] + [x for x in out if x is not None]
     return NL.join(out) or '(nothing yet)'
 
 
@@ -126,7 +134,7 @@ def _closest(items, about, embed, k):
     return [r for n, r in enumerate(items) if n in keep]
 
 
-def pinned(mem, bid=None, *, about='', embed=None, k=PINNED_CLOSE):
+def pinned(mem, bid=None, *, about='', embed=None, k=PINNED_CLOSE, info=None):
     """Rules in force for a branch, in the user's words, rejected and withdrawn ones marked: all of the branch's own; of the works
     above it, the global ones and the objects the work touches, the k closest in meaning to the work when there are more."""
     path = mem.path(bid) if bid else []
@@ -144,7 +152,11 @@ def pinned(mem, bid=None, *, about='', embed=None, k=PINNED_CLOSE):
         elif sc == 'branch' and r.get('branch') == bid: own.append(r)
         elif sc == 'branch' and r.get('branch') in path: above.append(r)
     out = []
-    for r in own + _closest(above, about, embed, k) + _closest(wide, about, embed, k):
+    ab, wd = _closest(above, about, embed, k), _closest(wide, about, embed, k)
+    if info is not None:
+        info.update({'own': len(own), 'above': [len(ab), len(above)], 'global and object': [len(wd), len(wide)],
+                     'chosen by': 'closeness in meaning' if embed and about else 'latest', 'ids': [r['id'] for r in own + ab + wd]})
+    for r in own + ab + wd:
         sc = r.get('scope') or 'global'
         mark = {'rejected': '(rejected - do not use) ', 'questioned': '(questioned by the user - verify before use) ',
                 'withdrawn': '(withdrawn by the user - no longer applies) '}.get(r.get('polarity'), '')
@@ -153,7 +165,7 @@ def pinned(mem, bid=None, *, about='', embed=None, k=PINNED_CLOSE):
     return NL.join(out)
 
 
-def kept(mem, bid):
+def kept(mem, bid, shown=None):
     """The user's words in this work that the folds marked as still holding (requirements on the result, the object or the way
     of working) and that no later fold marked as replaced: shown in full at any distance."""
     keep, dropped = {}, set()
@@ -162,10 +174,13 @@ def kept(mem, bid):
         for x in f.get('lasting') or []:
             if isinstance(x, dict) and x.get('text'): keep[(x.get('entry'), x['text'])] = e['at']
         for x in f.get('no_longer') or []: dropped.add(str(x).lstrip('#'))
-    return NL.join(f"- [#{ent}] {txt}" for (ent, txt), _ in sorted(keep.items(), key=lambda kv: kv[1]) if str(ent).lstrip('#') not in dropped)
+    rows = [(ent, txt) for (ent, txt), _ in sorted(keep.items(), key=lambda kv: kv[1]) if str(ent).lstrip('#') not in dropped]
+    if shown is not None:
+        for ent, _ in rows: shown[str(ent).lstrip('#')] = 'kept'   # always in full, whatever its distance
+    return NL.join(f"- [#{ent}] {txt}" for ent, txt in rows)
 
 
-def recent(mem, n=RECENT_TURNS, before=None):
+def recent(mem, n=RECENT_TURNS, before=None, shown=None):
     """The last turns of the main conversation in original text, with the branch each part went to."""
     users = mem.entries(kinds=('user',), before=before, limit=n, newest=True)
     if not users: return '(none)'
@@ -174,7 +189,7 @@ def recent(mem, n=RECENT_TURNS, before=None):
     out = []
     for e in es:
         to = sorted({a['data'].get('branch') or 'CTM' for a in mem.assignments(e['id'])}) if e['kind'] == 'user' else []
-        out.append(_entry_text(e) + (f"  (went to: {', '.join(to)})" if to else ''))
+        out.append(_entry_text(e) + (f"  (went to: {', '.join(to)})" if to else '')); mark(shown, e['id'], 'recent')
     return NL.join(out)
 
 
@@ -182,14 +197,16 @@ BUILDS_ON_ENTRIES = 12   # the latest entries of a work a new one builds on (ear
 NEAREST_ENTRIES = 4      # the latest entries of the most recently active sibling (ctm2 block 4: what new executors missed came from siblings)
 
 
-def recent_of(mem, bid, n=BUILDS_ON_ENTRIES):
+def recent_of(mem, bid, n=BUILDS_ON_ENTRIES, shown=None):
     """The latest entries of another work, for a work that builds on it: the user's words in full, returns folded except the last."""
-    lines = unfolded(mem, bid, full_episodes=1).split(NL)
+    lines = unfolded(mem, bid, full_episodes=1, shown={}).split(NL)
     out, cur = [], []
     for l in lines:                                   # entries start with "[#"; keep whole entries
         if l.startswith('[#') and cur: out.append(NL.join(cur)); cur = []
         cur.append(l)
     if cur: out.append(NL.join(cur))
+    for x in out[-n:]:
+        if x.startswith('[#'): mark(shown, x[2:].split()[0].rstrip(']'), 'nearby')
     return NL.join(out[-n:])
 
 
@@ -218,31 +235,38 @@ WORKING_AGREEMENT = '''## Working agreement
 - Keep the reply brief and complete, because it is all that is kept of your work: what you did; which files changed; how it was verified (with traces, or inferred); what you found that later work will need (locations, environment, how things work); open questions; what the user needs to decide. Put long content into documents and give their paths; in documents keep verified and unverified statements apart, with the grounds of the verified ones.'''
 
 
-def sub_input_new(mem, bid, words, *, readonly=False, embed=None):
+def sub_input_new(mem, bid, words, *, readonly=False, embed=None, shown=None):
     """The first input of a new sub conversation: the agreement, the work, its rules and what still holds of the user's words in
     it, its history unfolded, the scene, the words."""
     b = mem.branch(bid) or {}
     about = ' '.join(x for x in [b.get('title'), b.get('purpose'), words] if x)
     sibs = [s for s in mem.children(b.get('parent')) if s != bid]
     sibs = sorted(sibs, key=lambda s: -(last_activity(mem, s) or 0))[:CARD_SIBLINGS]
-    parts = [WORKING_AGREEMENT + (NL + '- This is a read-only question: only answer it; change no file, configuration or external state.' if readonly else ''),
-             '## The work', f"Work: {path_text(mem, bid)}", f"Purpose: {b.get('purpose', '')}",
-             f"Working directory: {b.get('working_dir', '')}",
-             '## Rules in force (the user\'s words; newer ones replaced older ones)', pinned(mem, bid, about=about, embed=embed) or '- (none)',
-             *(["## What you asked earlier in this work that still holds (your words)", kept(mem, bid)] if kept(mem, bid) else []),
-             "## This work so far (oldest first; folded parts can be asked for by their #number)", unfolded(mem, bid),
-             *(["## Works this one builds on (their latest; their rules do not apply here unless listed above)",
-                NL.join(card(mem, u) + NL + recent_of(mem, u) for u in b.get('builds_on') or [] if mem.branch(u))] if b.get('builds_on') else []),
-             '## Works around it (their rules do not apply here)', NL.join(card(mem, s) for s in sibs) or '- (none)',
-             *(['## The work done just before, next to this one (its latest; the user often goes on from it)', recent_of(mem, sibs[0], NEAREST_ENTRIES)]
-               if sibs and sibs[0] not in (b.get('builds_on') or []) else []),
-             '## The latest turns of the conversation (original text; they may belong to other works - only to understand the words below)',
-             recent(mem),
-             "## The user's words this time", words]
-    return NL.join(parts)
+    rules_info = {}
+    secs = [('Working agreement', WORKING_AGREEMENT + (NL + '- This is a read-only question: only answer it; change no file, configuration or external state.' if readonly else '')),
+            ('The work', NL.join(['## The work', f"Work: {path_text(mem, bid)}", f"Purpose: {b.get('purpose', '')}", f"Working directory: {b.get('working_dir', '')}"])),
+            ('Rules in force', '## Rules in force (the user\'s words; newer ones replaced older ones)' + NL + (pinned(mem, bid, about=about, embed=embed, info=rules_info) or '- (none)'))]
+    k = kept(mem, bid, shown)
+    if k: secs.append(('Still holds', "## What you asked earlier in this work that still holds (your words)" + NL + k))
+    secs.append(('This work so far', "## This work so far (oldest first; folded parts can be asked for by their #number)" + NL + unfolded(mem, bid, shown=shown)))
+    if b.get('builds_on'):
+        secs.append(('Builds on', "## Works this one builds on (their latest; their rules do not apply here unless listed above)" + NL
+                     + NL.join(card(mem, u) + NL + recent_of(mem, u, shown=shown) for u in b.get('builds_on') or [] if mem.branch(u))))
+    secs.append(('Works around', '## Works around it (their rules do not apply here)' + NL + (NL.join(card(mem, s) for s in sibs) or '- (none)')))
+    if sibs and sibs[0] not in (b.get('builds_on') or []):
+        secs.append(('Nearest work', '## The work done just before, next to this one (its latest; the user often goes on from it)' + NL
+                     + recent_of(mem, sibs[0], NEAREST_ENTRIES, shown=shown)))
+    secs.append(('Recent conversation', '## The latest turns of the conversation (original text; they may belong to other works - only to understand the words below)'
+                 + NL + recent(mem, shown=shown)))
+    secs.append(("The user's words", "## The user's words this time" + NL + words))
+    if shown is not None:
+        shown['_sections'] = [{'name': n, 'chars': len(x)} for n, x in secs]
+        shown['_rules'] = {k_: v_ for k_, v_ in rules_info.items() if k_ != 'ids'}
+        if sibs: shown['_around'] = {'cards': len(sibs), 'nearest': sibs[0]}
+    return NL.join(x for _, x in secs)
 
 
-def sub_forward(mem, sid, words, *, embed=None):
+def sub_forward(mem, sid, words, *, embed=None, shown=None):
     """What a reused sub conversation receives: the words, the rules pinned since its last input, and what was said in the
     main conversation since then (for understanding the words only)."""
     s = mem.sub(sid) or {}
@@ -258,4 +282,11 @@ def sub_forward(mem, sid, words, *, embed=None):
     if other:
         parts += ['## Said in the conversation since your last input (other works; only to understand the words above)',
                   NL.join(_entry_text(e) for e in other)]
+        for e in other: mark(shown, e['id'], 'recent')
+    if shown is not None:
+        names = {"## The user's new words for this work": "The user's words", '## Corrections since your last input': 'Corrections',
+                 '## The rules have changed since your last input; these are the rules in force now (they win over earlier ones)': 'Rules in force (changed)',
+                 '## Said in the conversation since your last input (other works; only to understand the words above)': 'Said elsewhere since'}
+        shown['_sections'] = [{'name': names.get(parts[n], parts[n]), 'chars': len(parts[n]) + len(parts[n + 1])} for n in range(0, len(parts) - 1, 2)]
+        shown['_continues'] = sid
     return NL.join(parts)
