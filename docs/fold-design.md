@@ -1,0 +1,127 @@
+# CTM-Fold: One Main Conversation, Folded
+
+Status: design, 2026-11-26; implementation in `src/context_tree/fold/` (under construction). The mainline `ctm2` stays as it is.
+
+## 1. Why
+
+CTM (`ctm2`) extracts each message into typed items (constraints, decisions, facts...) stored as the primary memory, and assembles
+each executor's context from them. When its organization goes wrong - a message given to the wrong work, two works merged, a
+status set to done, a valid decision replaced, a one-time instruction recorded as a rule - the next contexts are built on the error,
+and the work cannot go on correctly. The original words are only sources of the items, so repairing the organization means
+repairing many derived items by hand.
+
+The user's decision (2026-11-26):
+
+1. **The record is primary.** Everything said in the main conversation, everything sent to a sub conversation and everything
+   it returned is kept unchanged. The work tree, the assignment of messages to works, the pinned rules and the summaries are an
+   index over the record: views that can be wrong and are then rebuilt, never a replacement of the words.
+2. **The main conversation only talks; sub conversations work.** Unlike Grok Bot and the usual super agents, where long-lived sub
+   agents hold local knowledge and the main conversation only dispatches, the knowledge stays in the main conversation: what a sub
+   conversation returns is folded back into it, and a sub conversation can be reused or replaced by a new one at any time.
+3. **Judgments are separate calls outside the conversation** (option B), each with its own prompt that explains its use and the
+   cost of its errors, so that weaker models do them well. The model that answers the user does not organize its own context.
+
+## 2. What stays from the concept model
+
+The concept model ([ctm-concept-model.md](ctm-concept-model.md)) still holds for: one continuous conversation with the user; work
+(Goals and Tasks) rather than topics as the unit; the root layer (persona, the user's preferences and global rules); the scopes of
+constraints (a work's rules reach its subtree, object rules follow the object, global rules everything); authority (the user's
+words and edits over CTM's inference; executor reports never replace what the user said); replacement with time; resolution by
+distance (3.2: L0 handle, L1 card, L2 details, L3 original text); asking or acting by reversibility; executors get the user's
+own words and the context, never a paraphrase.
+
+What changes is the representation of memory and the carrier of context, below.
+
+## 3. Data
+
+All tables are append-only. Nothing is updated in place or deleted; "current" is computed.
+
+- **Entries** (the record): `user` (a message, with the UI selection), `ctm` (what CTM says in the main conversation), `dispatch`
+  (the exact input given to a sub conversation), `return` (a sub conversation's reply, with the files it changed), `note`.
+- **Facts** (the index), each with time, source (`user`, `ctm`, `sub`) and optionally the fact it replaces:
+  - `branch`: a work - title, purpose, parent, kind (goal or task), status, working directory. A later fact on the same branch
+    changes one field.
+  - `assign`: which branch an entry (or a part of it, a quoted span) belongs to. A reassignment replaces the earlier fact.
+  - `rule`: a pinned statement - constraint, decision (in force, rejected or questioned), guidance or fact - with its scope
+    (global, a branch, an object) and the entries that ground it; the user's words quoted, not paraphrased.
+  - `fold`: the summary of one return (what was done, changed, verified, open, failed): the folded form of that episode.
+  - `sub`: a sub conversation - its branch, session file, state, the last entry it has seen.
+  - `retract`: undoes the fact it replaces (an undo is a new fact; undoing it again restates the old one).
+
+A fact is current when no later fact replaces it. "As of time T" is the same computation over facts before T, so any state of the
+index can be shown and restored.
+
+## 4. Views (folding)
+
+A view is assembled by code for one call; nothing in it is stored as memory.
+
+- **Outline**: the tree of branches. Every branch at L0 (title, status, last activity); the branches near the focus (the current
+  branch, its path, its recently active siblings, the branches with a working sub conversation or waiting for the user) at L1
+  (purpose, latest state, open items).
+- **A branch unfolded**: its entries in original text, oldest first. The branch's history is a series of episodes (a dispatch
+  and its return); earlier episodes appear as their `fold` summaries and the latest ones in full (resolution by distance inside the
+  branch). A folded episode can always be unfolded again: its text is in the record.
+- **Pinned**: the current rules that apply to the branch - global, on its path, on the objects it touches - in the user's words,
+  with rejected approaches marked. They are never hidden inside a folded summary.
+- **Recent conversation**: the last turns of the main conversation in original text, whatever branch they belong to (they are what
+  a short message refers to).
+
+## 5. Flow
+
+**A user message**
+1. *Assign* (a call): which branch each part of the message belongs to - an existing branch, a new branch (title, purpose, parent),
+   or CTM itself (a question about memory, a remark to CTM) - and what to do with it: send it to the branch's sub conversation,
+   answer from memory, look without changing anything (a question about the current state of a project: a read-only sub
+   conversation), ask the user first, or stop or pause a branch. A new branch gets its working directory from the message, else
+   from its parent.
+2. Code records the assignment facts and dispatches: the branch's sub conversation if it has one and the branch continues
+   (otherwise a new one); the input is the user's words of this part plus the unfolded branch for a new sub conversation, or the
+   entries it has not seen yet for a reused one. Code says in the main conversation where it went.
+3. *Answer* (a call, only when a part is for CTM): from the outline and the unfolded branches the question concerns.
+4. *Rules* (a call, after dispatch, off the waiting path): what in the message is to be pinned, at which scope, and what it
+   replaces.
+
+**A sub conversation returns**
+1. The reply is recorded as a `return` entry assigned to the branch.
+2. *Fold* (a call): the summary of this episode, whether it is finished, blocked, asks the user something or needs a decision, what
+   the user should be told, and the findings to keep (locations, environment, decisions the user took). Findings reported by a sub
+   conversation are kept as reported, never as the user's words.
+3. Code records the `fold` fact, updates the branch's state, relays to the user; a sub conversation that stopped within its
+   task without needing the user is told to continue.
+
+**Structure** (a call, from time to time and when a level gets new branches): grouping under Goals, parents, renames. A merge,
+marking a branch done or abandoned, and a move across Goals are proposals the user confirms; the other changes are applied and
+listed with an undo.
+
+## 6. Recovery
+
+Because the index is a set of replaceable facts over an unchanged record:
+- every change CTM makes to the organization is listed in the main conversation with an undo;
+- an entry can be reassigned to another branch; the branch views and the next inputs follow at once;
+- a replaced rule can be restored (a `retract` of the replacement);
+- a branch can be returned to its state before a given message (the facts after it, for that branch, are retracted);
+- after a correction, the branch's sub conversation receives what changed (rules no longer in force, a decision restored, an entry
+  that was not for it); or a new sub conversation starts from the corrected branch;
+- every sub conversation a branch has used stays listed and can be opened in pi directly.
+
+## 7. Scenarios
+
+- **S1 Go on with the current work**: assign → the current branch; its sub conversation gets the words; nothing else changes.
+- **S2 Back to a work from last week, in passing**: the recent conversation does not contain it; assign finds it in the outline
+  (L0 titles of all branches, L1 cards near the focus); a new sub conversation starts from the unfolded branch, whose earlier
+  episodes appear as folds and whose pinned rules are in front.
+- **S3 Wrong assignment**: the user moves the message; the reassignment replaces the fact; the wrong branch's sub conversation is
+  told the message was not for it; the right branch's sub conversation receives it.
+- **S4 A return while the user talks about something else**: it is folded into its branch; the main conversation shows a short
+  relay; the outline changes for the next call only.
+- **S5 A global rule changed inside a branch**: rules pins it at global scope, replacing the old one; every sub conversation
+  receives the new rule with its next input.
+- **S6 A finished branch reopened**: its old sub conversation's scene may have changed; assign says to start a new one; the new
+  one gets the unfolded branch, so nothing learned is lost.
+
+## 8. Evaluation
+
+Before runtime use: replay a window of real, interleaved history (user messages and the replies that were given) through the main
+conversation, and at sampled messages compare what the next reply actually used (two judges, from hindsight) against the folded
+view, the full history and a flat summary - coverage and size. Assignment is checked against two judges' agreed labels. Data not
+used before; each run under 30 minutes.

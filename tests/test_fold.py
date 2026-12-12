@@ -1,0 +1,172 @@
+"""Offline tests of CTM-Fold (docs/fold-design.md): the record is never changed; the index is replaceable facts; messages are
+assigned, sent and answered; returns are folded; rules are pinned and reach the sub conversations; corrections are new facts."""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from context_tree.fold import judge as J
+from context_tree.fold import views as V
+from context_tree.fold.flow import Fold, CONTINUE
+from context_tree.fold.memory import Memory
+
+
+class Script:
+    """Model answers queued per role; a callable gets the payload."""
+    def __init__(self): self.q, self.seen = {}, {}
+    def __call__(self, system, payload, **kw):
+        role = kw.get('role'); self.seen.setdefault(role, []).append(payload)
+        q = self.q.get(role) or []
+        out = q.pop(0) if q else {}
+        return (out(payload) if callable(out) else out), {}
+
+
+class Subs:
+    def __init__(self): self.sent, self.stopped = [], []
+    def send(self, sid, text, *, new, cwd, readonly):
+        self.sent.append({'sid': sid, 'text': text, 'new': new, 'cwd': cwd, 'readonly': readonly})
+        return {'session_file': f'/sessions/{sid}.jsonl', 'cwd': cwd or f'/work/{sid}'}
+    def stop(self, sid): self.stopped.append(sid)
+
+
+def setup():
+    sc = Script(); J.ask = sc
+    subs = Subs(); t = [1000.0]
+    def clock():
+        t[0] += 60; return t[0]
+    return Fold(Memory(), subs, model='stub', clock=clock), sc, subs
+
+
+def say(f, sc, text, parts, pins=(), selection=None):
+    sc.q['assign'] = [{'analysis': '', 'parts': parts}]
+    sc.q['rules'] = [{'analysis': '', 'pins': list(pins)}]
+    return f.on_message(text, selection=selection)
+
+
+def ret(f, sc, sid, reply, kind='completed', **fold):
+    sc.q['fold'] = [dict({'done': reply[:60], 'kind': kind, 'relay': 'relay: ' + reply[:40], 'open': []}, **fold)]
+    return f.on_return(sid, reply, files=['a.py'])
+
+
+def test_record_and_index():
+    m = Memory()
+    e = m.add_entry('user', 'hello', at=1)
+    b = m.set_branch(None, source='ctm', at=2, title='A')
+    a = m.assign(e, b, source='ctm', at=3)
+    m.set_branch(b, source='user', at=4, title='A renamed')
+    assert m.branch(b)['title'] == 'A renamed' and m.branch(b, at=3)['title'] == 'A'          # as of an earlier time
+    b2 = m.set_branch(None, source='user', at=5, title='B')
+    m.assign(e, b2, source='user', at=6, replaces=a)                                          # reassigned
+    assert [x['id'] for x in m.branch_entries(b2)] == [e] and not m.branch_entries(b)
+    assert [x['id'] for x in m.branch_entries(b, at=5)] == [e]
+    r1, f1 = m.pin({'type': 'constraint', 'text': 'never push', 'scope': 'global'}, source='ctm', at=7)
+    r2, f2 = m.pin({'type': 'constraint', 'text': 'push only to dev', 'scope': 'global'}, source='ctm', at=8, replaces=[r1])
+    assert [r['id'] for r in m.rules()] == [r2]
+    x = m.retract(f2, source='user', at=9)                                                    # undo the replacement: the old rule is back
+    assert [r['text'] for r in m.rules()] == ['never push']
+    m.restore(x, source='user', at=10)                                                         # ...undo the undo
+    assert [r['text'] for r in m.rules()] == ['push only to dev']                            # undoing the undo: the replacement again
+    assert [r['text'] for r in m.rules(at=8.5)] == ['push only to dev'] and [r['text'] for r in m.rules(at=7.5)] == ['never push']
+    assert m.entry(e)['text'] == 'hello' and m.db.execute('select count(*) from entries').fetchone()[0] == 1
+    print('PASS record_and_index')
+
+
+def test_flow_send_fold_continue_and_rules():
+    f, sc, subs = setup(); m = f.mem
+    # 1. new work: a new sub conversation gets the agreement, the work and the words
+    r = say(f, sc, 'Add retries to the uploader', [{'text': 'all', 'to': 'new', 'do': 'send',
+                                                     'new': {'title': 'Uploader retries', 'purpose': 'retries in the uploader', 'working_dir': 'D:/proj'}}])
+    b = r['parts'][0]['entry'] and next(iter(m.branches()))
+    first = subs.sent[-1]
+    assert first['new'] and first['cwd'] == 'D:/proj' and 'Working agreement' in first['text'] and first['text'].rstrip().endswith('Add retries to the uploader')
+    sid = first['sid']
+    assert m.sub(sid)['session_file'] == f'/sessions/{sid}.jsonl' and m.branch(b)['status'] == 'working'
+    # 2. a return that only reports progress mid-way: continued automatically, nothing relayed
+    out = ret(f, sc, sid, 'I read the code and will now change it', kind='continue')
+    assert out['continued'] and subs.sent[-1]['text'] == CONTINUE
+    # 3. the return: folded, relayed, the work is reported done
+    out = ret(f, sc, sid, 'Added retries with backoff in uploader.py; tests pass', changed='uploader.py', verified='tests')
+    assert not out['continued'] and out['relay']['say'].startswith('relay:') and m.branch(b)['status'] == 'reported done'
+    assert m.fold(out['return'])['changed'] == 'uploader.py'
+    # 4. a rule set while continuing: pinned at the work, given to the reused sub conversation
+    r = say(f, sc, 'Also log each retry, and never retry more than 3 times', [{'text': 'all', 'to': b, 'do': 'send'}],
+            pins=[{'type': 'constraint', 'polarity': 'in force', 'text': 'never retry more than 3 times', 'scope': 'work', 'work': b}])
+    assert r['pinned'] == ['R1'] and m.rules()[0]['branch'] == b
+    # the work was reported done, so a new sub conversation starts from the unfolded work (the words and the earlier return)
+    new = subs.sent[-1]
+    assert new['new'] and 'Added retries with backoff' in new['text']
+    sid2 = new['sid']
+    ret(f, sc, sid2, 'Logged retries', kind='progress')
+    r = say(f, sc, 'Make the log level debug', [{'text': 'all', 'to': b, 'do': 'send'}])
+    assert subs.sent[-1]['sid'] == sid2 and not subs.sent[-1]['new']
+    assert 'Make the log level debug' in subs.sent[-1]['text']
+    # a global rule set elsewhere reaches this sub conversation with its next input
+    say(f, sc, 'From now on never push without asking me', [{'text': 'all', 'to': 'ctm', 'do': 'answer'}],
+        pins=[{'type': 'constraint', 'polarity': 'in force', 'text': 'never push without asking me', 'scope': 'global'}])
+    say(f, sc, 'And add a test for it', [{'text': 'all', 'to': b, 'do': 'send'}])
+    assert 'never push without asking me' in subs.sent[-1]['text'] and 'Rules set or changed' in subs.sent[-1]['text']
+    print('PASS flow_send_fold_continue_and_rules')
+
+
+def test_interleaving_move_undo_answer_look():
+    f, sc, subs = setup(); m = f.mem
+    say(f, sc, 'Write the release notes', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Release notes'}}])
+    a = 'B1'; sa = subs.sent[-1]['sid']
+    say(f, sc, 'Fix the login bug', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Login bug'}}])
+    b = 'B2'; sb = subs.sent[-1]['sid']
+    # interleaving: back to the first work, its sub conversation continues and sees what was said elsewhere
+    say(f, sc, 'Mention the new uploader too', [{'text': 'all', 'to': a, 'do': 'send'}])
+    assert subs.sent[-1]['sid'] == sa and 'Fix the login bug' in subs.sent[-1]['text']
+    # a message given to the wrong work is moved: the wrong sub conversation is told, the right one receives it
+    r = say(f, sc, 'Use the staging database for it', [{'text': 'all', 'to': a, 'do': 'send'}])
+    out = f.move(r['entry'], b)
+    assert out['from'] == a and any(s['sid'] == sa and 'not meant for this work' in s['text'] for s in subs.sent)
+    assert subs.sent[-1]['sid'] == sb and 'Use the staging database for it' in subs.sent[-1]['text']
+    assert [e['id'] for e in m.branch_entries(b, kinds=('user',))][-1] == r['entry']
+    # a replacement of a rule can be undone; the old rule is in force again
+    say(f, sc, 'Notes stay under one page', [{'text': 'all', 'to': a, 'do': 'send'}],
+        pins=[{'type': 'constraint', 'text': 'notes stay under one page', 'scope': 'work', 'work': a}])
+    say(f, sc, 'Actually two pages are fine', [{'text': 'all', 'to': a, 'do': 'send'}],
+        pins=[{'type': 'constraint', 'text': 'two pages are fine', 'scope': 'work', 'work': a, 'replaces': ['R1']}])
+    assert [r['text'] for r in m.rules()] == ['two pages are fine']
+    f.undo(m.rules()[0]['fact'])
+    assert [r['text'] for r in m.rules()] == ['notes stay under one page']
+    # a question about what was done is answered from the record
+    sc.q['answer'] = [lambda p: {'answer': 'B2 is the login bug' if 'Login bug' in p['works'] else '?', 'found': True}]
+    r = say(f, sc, 'What was the second thing I asked?', [{'text': 'all', 'to': 'ctm', 'do': 'answer', 'about': [b]}])
+    assert r['parts'][0]['say'] == 'B2 is the login bug'
+    # a question about the current state: a read-only sub conversation of the work
+    say(f, sc, 'Is the login test still failing?', [{'text': 'all', 'to': b, 'do': 'look', 'about': [b]}])
+    assert subs.sent[-1]['readonly'] and subs.sent[-1]['new'] and 'read-only' in subs.sent[-1]['text']
+    # several parts of one message go to different works
+    r = say(f, sc, 'Ship the notes. And pause the login fix.', [{'text': 'Ship the notes.', 'to': a, 'do': 'send'},
+                                                                {'text': 'And pause the login fix.', 'to': b, 'do': 'pause'}])
+    assert subs.sent[-1]['sid'] == sa and 'Ship the notes.' in subs.sent[-1]['text'] and m.branch(b)['status'] == 'paused'
+    assert m.entry(r['entry'])['text'] == 'Ship the notes. And pause the login fix.'                          # the record is whole
+    print('PASS interleaving_move_undo_answer_look')
+
+
+def test_fresh_sub_gets_folded_history_and_pinned_rules():
+    f, sc, subs = setup(); m = f.mem
+    say(f, sc, 'Build the exporter', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Exporter'}}],
+        pins=[{'type': 'decision', 'polarity': 'rejected', 'text': 'no CSV, JSON only', 'scope': 'work', 'work': 'B1'}])
+    sid = subs.sent[-1]['sid']
+    for i in range(5):
+        ret(f, sc, sid, f'episode {i}: did step {i} ' + 'x' * 400, kind='progress', done=f'step {i} done')
+        say(f, sc, f'next step {i}', [{'text': 'all', 'to': 'B1', 'do': 'send'}])
+    say(f, sc, 'Start over with a clean session', [{'text': 'all', 'to': 'B1', 'do': 'send', 'fresh': True}])
+    new = subs.sent[-1]
+    assert new['new'] and new['sid'] != sid and m.sub(sid)['state'] == 'ended'
+    t = new['text']
+    assert 'folded] step 0 done' in t and 'folded] step 1 done' in t and 'episode 4: did step 4' in t           # earlier episodes folded
+    assert '(rejected - do not use)' in t and 'no CSV, JSON only' in t
+    full = V.unfolded(m, 'B1', full_episodes=99)
+    assert 'episode 0: did step 0' in full                                                                     # unfolded again on demand
+    print('PASS fresh_sub_gets_folded_history_and_pinned_rules')
+
+
+if __name__ == '__main__':
+    test_record_and_index()
+    test_flow_send_fold_continue_and_rules()
+    test_interleaving_move_undo_answer_look()
+    test_fresh_sub_gets_folded_history_and_pinned_rules()

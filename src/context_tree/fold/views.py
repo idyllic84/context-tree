@@ -1,0 +1,168 @@
+"""Views assembled by code for one call (docs/fold-design.md, section 4); nothing here is stored as memory.
+
+Resolution by distance: every branch appears as a handle (L0); the branches near the focus as cards (L1); the branch a message
+or a sub conversation works on is unfolded - its entries in original text, earlier episodes as the folds of their returns.
+Pinned rules are never folded away.
+"""
+import time
+
+NL = '\n'
+FULL_EPISODES = 3        # the latest returns of a branch shown in full; earlier ones as their folds (each can be unfolded again)
+RECENT_TURNS = 6         # turns of the main conversation given in original text, whatever branch they belong to
+CARD_SIBLINGS = 6        # recently active siblings of the focus shown as cards
+
+
+def ago(t, now=None):
+    s = max(0, (now or time.time()) - (t or 0))
+    return f'{int(s // 60)} min ago' if s < 3600 else f'{s / 3600:.1f} h ago' if s < 86400 else f'{s / 86400:.1f} days ago'
+
+
+def last_activity(mem, bid):
+    es = mem.branch_entries(bid)
+    return es[-1]['at'] if es else (mem.branch(bid) or {}).get('at')
+
+
+def latest_fold(mem, bid):
+    for e in reversed(mem.branch_entries(bid, kinds=('return',))):
+        f = mem.fold(e['id'])
+        if f: return f
+    return None
+
+
+def card(mem, bid, now=None):
+    """L1: purpose, state, the latest result and what is open; the sub conversation working on it."""
+    b = mem.branch(bid) or {}
+    f = latest_fold(mem, bid) or {}
+    subs = [s for s in mem.subs(bid) if s.get('state') in ('working', 'waiting', 'interrupted')]
+    out = [f"{bid} {b.get('title', '')} [{b.get('kind', 'task')}, {b.get('status', 'open')}; last active {ago(last_activity(mem, bid), now)}]"]
+    if b.get('purpose'): out.append(f"  purpose: {b['purpose']}")
+    if b.get('working_dir'): out.append(f"  working directory: {b['working_dir']}")
+    if f.get('done'): out.append(f"  latest result: {f['done']}")
+    if f.get('open'): out.append(f"  open: {'; '.join(f['open'])}")
+    if subs: out.append(f"  sub conversation: {subs[-1]['state']}")
+    return NL.join(out)
+
+
+def outline(mem, focus=None, now=None):
+    """The whole tree: every branch as a handle, the ones near the focus (and the ones with live sub conversations) as cards."""
+    bs = mem.branches()
+    near = set()
+    for f in [x for x in (focus or []) if x in bs]:
+        near.update(mem.path(f))
+        sibs = sorted(mem.children(bs[f].get('parent')), key=lambda s: -(last_activity(mem, s) or 0))
+        near.update(sibs[:CARD_SIBLINGS])
+    near.update(s['branch'] for s in mem.subs() if s.get('state') in ('working', 'waiting', 'interrupted') and s.get('branch'))
+    lines = []
+
+    def walk(parent, depth):
+        kids = sorted((k for k, b in bs.items() if b.get('parent') == parent and b.get('status') != 'merged'),
+                      key=lambda k: -(last_activity(mem, k) or 0))
+        for k in kids:
+            if k in near:
+                lines.append(NL.join('  ' * depth + l for l in card(mem, k, now).split(NL)))
+            else:
+                b = bs[k]
+                lines.append('  ' * depth + f"{k} {b.get('title', '')} [{b.get('status', 'open')}; {ago(last_activity(mem, k), now)}]")
+            walk(k, depth + 1)
+    walk(None, 0)
+    return NL.join(lines) or '(no works yet)'
+
+
+def _entry_text(e, parts=None):
+    who = {'user': 'user', 'ctm': 'CTM', 'return': 'sub conversation', 'note': 'note'}.get(e['kind'], e['kind'])
+    body = NL.join(f'(part) {p}' for p in parts) if parts else e['text']
+    return f"[#{e['id']} {who}] {body}"
+
+
+def unfolded(mem, bid, *, full_episodes=FULL_EPISODES, since=None):
+    """The branch's own entries, oldest first: the user's words in full; returns in full for the latest episodes and as
+    folds before them (marked, with the entry to unfold). Dispatch inputs are not repeated (they are built from these)."""
+    es = [e for e in mem.branch_entries(bid) if e['kind'] != 'dispatch' and (since is None or e['id'] > since)]
+    rets = [e['id'] for e in es if e['kind'] == 'return']
+    keep = set(rets[-full_episodes:]) if full_episodes else set()
+    out = []
+    for e in es:
+        if e['kind'] == 'return' and e['id'] not in keep:
+            f = mem.fold(e['id']) or {}
+            summary = '; '.join(x for x in [f.get('done'), ('changed: ' + f['changed']) if f.get('changed') else '',
+                                              ('open: ' + '; '.join(f['open'])) if f.get('open') else ''] if x)
+            out.append(f"[#{e['id']} sub conversation, folded] {summary or e['text'][:300]}")
+        else:
+            out.append(_entry_text(e, e.get('parts')))
+    return NL.join(out) or '(nothing yet)'
+
+
+def pinned(mem, bid=None, *, since_fact=None):
+    """Rules in force for a branch: global ones and those on its path, in the user's words; rejected approaches marked."""
+    path = set(mem.path(bid)) if bid else set()
+    scene = None                                     # an object rule applies where the work mentions the object
+    out = []
+    for r in mem.rules():
+        sc = r.get('scope') or 'global'
+        if sc.startswith('object:'):
+            if scene is None:
+                scene = ' '.join([(mem.branch(b) or {}).get('working_dir', '') for b in path]
+                                 + [e['text'] for b in path for e in mem.branch_entries(b, kinds=('user', 'return'))]).lower()
+            if sc[7:].strip().lower() not in scene: continue
+        elif not (sc == 'global' or (sc == 'branch' and r.get('branch') in path)): continue
+        if since_fact is not None and r['fact'] <= since_fact: continue
+        mark = {'rejected': '(rejected - do not use) ', 'questioned': '(questioned by the user - verify before use) ',
+                'withdrawn': '(withdrawn by the user - no longer applies) '}.get(r.get('polarity'), '')
+        where = 'global' if sc == 'global' else sc if sc.startswith('object:') else f"for {r.get('branch')}"
+        out.append(f"- {mark}[{r.get('type', 'constraint')}, {where}] {r.get('text', '')}")
+    return NL.join(out)
+
+
+def recent(mem, n=RECENT_TURNS, before=None):
+    """The last turns of the main conversation in original text, with the branch each part went to."""
+    users = mem.entries(kinds=('user',), before=before, limit=n, newest=True)
+    if not users: return '(none)'
+    start = users[-1]['id']
+    es = mem.entries(kinds=('user', 'ctm'), after=start - 1, before=before)
+    out = []
+    for e in es:
+        to = sorted({a['data'].get('branch') or 'CTM' for a in mem.assignments(e['id'])}) if e['kind'] == 'user' else []
+        out.append(_entry_text(e) + (f"  (went to: {', '.join(to)})" if to else ''))
+    return NL.join(out)
+
+
+def path_text(mem, bid):
+    return ' / '.join((mem.branch(x) or {}).get('title', x) for x in reversed(mem.path(bid)))
+
+
+WORKING_AGREEMENT = '''## Working agreement
+- The user's own words decide the goal and the authorization; where they say nothing, keep this work's earlier authorization and the rules still in force, without tightening or loosening them yourself. Irreversible actions (deleting data, pushing, deploying, sending messages to others) need the user's explicit authorization.
+- The rules below are authoritative; earlier statements in this work's history may have been replaced. When the user's words this time differ from an earlier rule, the words this time win: follow them and say so in your reply.
+- Do only what the user's words ask: no deliverables, steps or obligations of your own; what you think is needed goes into the open items of your reply.
+- When information is missing, look in this context and in the files first; the scene may have changed since, so trust what you actually read.
+- Keep the reply brief and complete, because it is all that is kept of your work: what you did; which files changed; how it was verified (with traces, or inferred); what you found that later work will need (locations, environment, how things work); open questions; what the user needs to decide. Put long content into documents and give their paths.'''
+
+
+def sub_input_new(mem, bid, words, *, readonly=False):
+    """The first input of a new sub conversation: the agreement, the work, its rules, its history unfolded, the scene, the words."""
+    b = mem.branch(bid) or {}
+    sibs = [s for s in mem.children(b.get('parent')) if s != bid]
+    sibs = sorted(sibs, key=lambda s: -(last_activity(mem, s) or 0))[:CARD_SIBLINGS]
+    parts = [WORKING_AGREEMENT + (NL + '- This is a read-only question: only answer it; change no file, configuration or external state.' if readonly else ''),
+             '## The work', f"Work: {path_text(mem, bid)}", f"Purpose: {b.get('purpose', '')}",
+             f"Working directory: {b.get('working_dir', '')}",
+             '## Rules in force (the user\'s words; newer ones replaced older ones)', pinned(mem, bid) or '- (none)',
+             "## This work so far (oldest first; folded parts can be asked for by their #number)", unfolded(mem, bid),
+             '## Works around it (their rules do not apply here)', NL.join(card(mem, s) for s in sibs) or '- (none)',
+             "## The user's words this time", words]
+    return NL.join(parts)
+
+
+def sub_forward(mem, sid, words):
+    """What a reused sub conversation receives: the words, the rules pinned since its last input, and what was said in the
+    main conversation since then (for understanding the words only)."""
+    s = mem.sub(sid) or {}
+    parts = ["## The user's new words for this work", words]
+    new_rules = pinned(mem, s.get('branch'), since_fact=s.get('rules_seen', 0))
+    if new_rules: parts += ['## Rules set or changed since your last input (they win over earlier ones)', new_rules]
+    other = [e for e in mem.entries(kinds=('user', 'ctm'), after=s.get('seen', 0))
+             if not any(a['data'].get('branch') == s.get('branch') for a in mem.assignments(e['id']))][-RECENT_TURNS:]
+    if other:
+        parts += ['## Said in the conversation since your last input (other works; only to understand the words above)',
+                  NL.join(_entry_text(e) for e in other)]
+    return NL.join(parts)

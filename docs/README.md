@@ -6,6 +6,7 @@
 |---|---|
 | [CTM Concept Model](ctm-concept-model.md) | Authoritative design: a context manager as an assistant—interface, memory (root node, Goal／Task, two types of constraints, decisions and documents), queries and tasks, execution and control layer, rules, scene walkthroughs; section 10 covers future directions |
 | [Goals and Method](goals-and-method.md) | What to achieve, how to measure it, and how to proceed (reasoning before experiments; historical records are used to understand user habits, not directly as tests); section 6 covers the underlying capabilities and their order of priority for the future direction (personal assistant) |
+| [CTM-Fold](fold-design.md) | A second implementation under construction (2026-11-26): one main conversation whose record is primary; the work tree, assignments, pinned rules and folded returns are an index over it, so a wrong organization is a view to rebuild; sub conversations do the work and their returns are folded back |
 | [Evolution of Technology Choices and Processing Logic](evolution.md) | From Yanmo Companion (2026-04) to the present: the form of memory, processing flow, models and evaluation methods at each stage, why they changed, and what remained |
 
 ## Implementation and Evaluation

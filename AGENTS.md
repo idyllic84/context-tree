@@ -69,6 +69,8 @@ rather than current instructions; the archives themselves were removed on 2026-1
 - `src/context_tree/ctm2/` is the mainline implementation of the concept model; `src/context_tree/pilot/` runs it as a local page
   with pi sessions as executors. Offline tests are `tests/test_ctm2_*.py` and `tests/test_pilot*.py`. Which concept items and user
   requirements are wired into the running flow, and how each was evaluated, is the table in `docs/implementation-status.md`;
-  keep it current. The code keeps only the current version of each flow and prompt, plus at most one candidate under evaluation
+  keep it current. `src/context_tree/fold/` (tests `tests/test_fold.py`) is a second implementation under construction, designed in
+  `docs/fold-design.md`: the record is primary and the organization is a replaceable index over it; `ctm2` stays as it is.
+  The code keeps only the current version of each flow and prompt, plus at most one candidate under evaluation
   (passed in as a parameter, not a flag); earlier versions and options not adopted live in the evaluation records and version
   history. The earlier packages were removed on 2026-11-23, the first message flow of `ctm2` on 2026-11-25.
