@@ -126,6 +126,27 @@ conversation, and at sampled messages compare what the next reply actually used 
 view, the full history and a flat summary - coverage and size. Assignment is checked against two judges' agreed labels. Data not
 used before; each run under 30 minutes.
 
+### Results (2026-11-26, assign)
+
+Replays of real interleaved history (40 user messages per window; the reply actually given is the return; ctm2's work tree at
+the window's start as the warm start). Two annotators (opus, terra) labelled each message from hindsight; only agreed labels count.
+
+- Cold start (one window, no tree): the mechanism works - assign median 8 s, fold 15 s after a return, outline about 1,000
+  characters, new sub conversation input median 4,500 characters - but about a third of the messages went to the wrong work: new
+  works squeezed into the one existing branch, and short messages to the branch most recently talked about.
+- Warm start, first prompt (diagnosis windows W2, W3): existing works 37/40 in W2; in W3 no new work was opened (0/35). The
+  analyses chose to continue a work because "continuing keeps the context": opening a new work did lose the context of the work
+  it builds on. Added: a new work records the works it builds on (`builds_on`), and its first input carries their latest.
+- Candidate B (the costs restated, builds_on asked for; windows not used before): no gain (new works 0/21, 22→24/24, 6/6). Not
+  adopted. The new failure seen: new pieces of a work that already has parts were attached to the whole.
+- Candidate C (B plus what the arrangement of works means: a work with parts stands for the whole, a new piece is a new part;
+  three more unused windows): new works opened 2→24/27 in one window, unchanged in the others (30/31, 3/7); agreed existing
+  works unchanged (33/33, 3/4, 4/4); pairs of different works kept apart 435→471/477. **Adopted** as the assign prompt.
+- Still open: after a new work is opened, later different new works tend to be added to it (one window, both versions); short
+  messages between two working works are asked about or guessed (asking is counted apart; it is the intended behaviour).
+
+Data, labels and scripts stay outside Git (`research/fold-replay`).
+
 ## 9. Implementation and status
 
 | Module | What it does |
