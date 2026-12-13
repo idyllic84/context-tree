@@ -364,8 +364,7 @@ class Fold:
         if not used and len(kids) > R.SPAN and len(read) >= 2:
             old = read[:R.SPAN]
             made.append(self._make_group(nid, [kids[x] for x in old], f'Earlier ({old[0]} - {old[-1]})', '', b, at, why='size limit'))
-        m.commit()
-        return made
+        return made                                 # the caller commits (an application after each job, an import after each round)
 
     def fold_payload(self, nid):
         m = self.mem
@@ -387,7 +386,6 @@ class Fold:
         m.set_fold(nid, {k: out.get(k) for k in ('identity', 'cues', 'holds_now', 'state', 'open', 'contents')}
                    | {'upto': payload['_upto'], 'children': payload['_children']}, at=at)
         if out.get('title') and not n.get('title'): m.set_node(nid, source='ctm', at=at, title=out['title'])
-        m.commit()
         return n.get('parent') if out.get('parent_changed') and n.get('parent') else None
 
     @staticmethod
@@ -407,7 +405,9 @@ class Fold:
         p = self.fold_payload(nid)
         if not p: return {'groups': made, 'parent': None}
         out, _ = J.fold_node(self._call_payload(p), model=self.models['fold_node'])
-        return {'groups': made, 'parent': self.apply_fold(nid, p, out, at=at)}
+        parent = self.apply_fold(nid, p, out, at=at)
+        self.mem.commit()
+        return {'groups': made, 'parent': parent}
 
     def stale(self, nid):
         """A node's fold is stale when entries were added beneath it, or its children changed, since it was made."""

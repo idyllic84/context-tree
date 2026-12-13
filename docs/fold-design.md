@@ -425,6 +425,11 @@ the 10 latest and the 20 closest in meaning to the work at hand, and the reader 
 them by topic (the material it asks for includes the closest holds). This departs from "holds are never folded away" for imported
 histories, where most were one-step instructions recorded as lasting; holds recorded in use stay far below the limit.
 
+Grouping an imported history then spent most of its time outside the model: each new group committed to disk (0.2 s on Windows)
+and made the placement index and the tree's children be rebuilt from every fact. Now the caches are updated in place by each
+new fact (checked against a fresh read after each of 400 random operations, retractions and batches included), and grouping
+commits once per round: grouping the same 19,335 parts with a stand-in judgment took 404 s before and 30 s after.
+
 ## 8a. Decisions carried over from ctm2
 
 Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured

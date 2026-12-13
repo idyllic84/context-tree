@@ -38,23 +38,71 @@ class Memory:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)
         self._live = None                            # the set of current fact ids for the present time
-        self._cache = {}                             # present-time reads; cleared by any new fact, entry or use
+        self._cache = {}                             # present-time reads, kept up to date by new facts (a retraction clears them)
+        self._maxid = {}                             # the largest numeric id per kind, once read
 
     def commit(self):
         self.db.commit()
 
-    def _changed(self, kind=None, fid=None, replaces=None):
+    def _changed(self, kind=None, f=None):
         """Keep the present-time caches right after a new fact. A fact that is not a retraction is current and makes the fact it
-        replaces not current, so the set of current facts is updated in place; a retraction can restore earlier facts, so then
-        everything is recomputed. Cached reads are dropped only for the kind that changed."""
+        replaces not current, so the cached current facts, the newest fact per subject and the tree's children are updated in
+        place; a retraction can restore earlier facts, so then everything is recomputed."""
         if kind is None or kind == 'retract' or self._live is None:
             self._live = None; self._cache = {}
             return
-        self._live.add(fid)
-        if replaces is not None: self._live.discard(replaces)
-        for k in (('current', kind), ('one', kind), 'base'): self._cache.pop(k, None)
-        if kind == 'place': self._cache.pop('index', None)
-        if kind == 'node': self._cache.pop('kids', None)
+        rep = f['replaces']
+        self._live.add(f['id'])
+        if rep is not None: self._live.discard(rep)
+        self._cache.pop('base', None)
+        cur, one = self._cache.get(('current', kind)), self._cache.get(('one', kind))
+        old = None
+        if cur is not None:
+            if rep is not None:
+                old = next((x for x in cur if x['id'] == rep), None)
+                if old is not None: cur.remove(old)
+            cur.append(f)
+        elif rep is not None:                       # what it replaces is unknown here: drop what depends on it
+            self._cache.pop(('one', kind), None); one = None
+            if kind == 'node': self._cache.pop('kids', None)
+        if one is not None:
+            if old is not None and (one.get(old['subject']) or {}).get('id') == old['id']: del one[old['subject']]
+            one[f['subject']] = f
+        kids = self._cache.get('kids')
+        if kind == 'node' and kids is not None:
+            if old is not None and old['subject'] == f['subject']:
+                ps = kids.get(old['data'].get('parent'))
+                if ps and f['subject'] in ps: ps.remove(f['subject'])
+            elif old is not None or rep is not None:
+                self._cache.pop('kids', None); kids = None
+            if kids is not None:
+                ps = kids.setdefault(f['data'].get('parent'), [])
+                if f['subject'] not in ps: ps.append(f['subject'])
+
+    def _placed(self, f):
+        """Keep the placement index up to date in place after a new placement (rebuilding it scans every placement)."""
+        if 'index' not in self._cache: return
+        idx, last, by_entry, ats = self._cache['index']
+        e = int(f['subject'])
+        if f['replaces'] is not None:
+            old = next((x for x in by_entry.get(e, []) if x['id'] == f['replaces']), None)
+            if old:
+                by_entry[e].remove(old)
+                n0 = old['data'].get('node')
+                ps = idx.get(n0, {}).get(e)
+                if ps is not None:
+                    if old['data'].get('part') in ps: ps.remove(old['data'].get('part'))
+                    if not ps: del idx[n0][e]
+                    rest = idx.get(n0, {})
+                    if rest: last[n0] = max(ats.get(x, 0) for x in rest)
+                    else: last.pop(n0, None)
+        if e not in ats:
+            r = self.db.execute('select at from entries where id=?', (e,)).fetchone()
+            ats[e] = r[0] if r else 0
+        n = f['data'].get('node')
+        idx.setdefault(n, {}).setdefault(e, []).append(f['data'].get('part'))
+        by_entry.setdefault(e, []).append(f)
+        last[n] = max(last.get(n, 0), ats.get(e, 0))
 
     # ---- the record ---------------------------------------------------------------------------------------------------
     def add_entry(self, kind, text, *, at=None, **meta):
@@ -94,9 +142,10 @@ class Memory:
     def new_id(self, kind):
         """The next id after the largest in use (imported ids need not be consecutive)."""
         p = PREFIX[kind]
-        n = max([int(s[len(p):]) for (s,) in self.db.execute('select distinct subject from facts where kind=?', (kind,)).fetchall()
-                 if s.startswith(p) and s[len(p):].isdigit()] + [0])
-        return f'{p}{n + 1}'
+        if kind not in self._maxid:
+            self._maxid[kind] = max([int(s[len(p):]) for (s,) in self.db.execute('select distinct subject from facts where kind=?', (kind,)).fetchall()
+                                     if s.startswith(p) and s[len(p):].isdigit()] + [0])
+        return f'{p}{self._maxid[kind] + 1}'
 
     @staticmethod
     def new_batch():
@@ -106,7 +155,16 @@ class Memory:
         if batch: data = dict(data, batch=batch)
         cur = self.db.execute('insert into facts(at, source, kind, subject, data, replaces) values (?,?,?,?,?,?)',
                               (at if at is not None else time.time(), source, kind, str(subject), json.dumps(data, ensure_ascii=False), replaces))
-        self._changed(kind, cur.lastrowid, replaces)
+        f = {'id': cur.lastrowid, 'at': at if at is not None else time.time(), 'source': source, 'kind': kind, 'subject': str(subject),
+             'data': json.loads(json.dumps(data, ensure_ascii=False)), 'replaces': replaces}
+        incremental = self._live is not None and kind != 'retract'
+        self._changed(kind, f)
+        if kind == 'place':
+            if incremental: self._placed(f)
+            else: self._cache.pop('index', None)
+        p = PREFIX.get(kind)
+        if p and kind in self._maxid and str(subject).startswith(p) and str(subject)[len(p):].isdigit():
+            self._maxid[kind] = max(self._maxid[kind], int(str(subject)[len(p):]))
         return cur.lastrowid
 
     def _current_ids(self, at=None):

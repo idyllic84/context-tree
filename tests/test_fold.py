@@ -86,6 +86,51 @@ def test_record_index_and_batches():
     assert m.entry(e)['text'] == 'hello'                     # the record never changes
 
 
+def test_caches_kept_in_place_match_a_fresh_read():
+    import random, tempfile
+    rnd = random.Random(7)
+    path = os.path.join(tempfile.mkdtemp(), 'm.sqlite')
+    m = Memory(path)
+    nodes, entries, holds = [], [], []
+    def snapshot(x):
+        x.nodes(); x._index()
+        return ({k: (v['parent'], v['title'], v['status']) for k, v in x.nodes().items()},
+                {k: sorted(x.child_nodes(k)) for k in [None] + list(x.nodes())},
+                {e: sorted((f['data'].get('node') or '', str(f['data'].get('part'))) for f in x.places(e)) for e in entries},
+                sorted((h['id'], h['text']) for h in x.holds()),
+                {k: (x.node(k) or {}).get('title') for k in nodes})
+    for step in range(400):
+        op = rnd.random()
+        if op < 0.15 or not nodes:
+            nodes.append(m.set_node(None, source='ctm', title=f't{step}', parent=rnd.choice(nodes) if nodes and rnd.random() < 0.6 else None))
+        elif op < 0.3:
+            k = rnd.choice(nodes); par = rnd.choice(nodes + [None])
+            if par is None or k not in m.path(par): m.set_node(k, source='user', parent=par, title=f'r{step}')
+        elif op < 0.5:
+            e = m.add_entry('user', f'm{step}'); entries.append(e)
+            m.place(e, rnd.choice(nodes), source='ctm')
+        elif op < 0.62 and entries:
+            e = rnd.choice(entries); old = m.places(e)
+            if old: m.place(e, rnd.choice(nodes), source='user', replaces=rnd.choice(old)['id'])
+        elif op < 0.72:
+            hid, _ = m.hold({'type': 'constraint', 'text': f'h{step}', 'scope': 'node', 'node': rnd.choice(nodes)}, source='ctm',
+                            replaces=[rnd.choice(holds)] if holds and rnd.random() < 0.4 else [])
+            holds.append(hid)
+        elif op < 0.84:
+            fs = m.db.execute("select id from facts where kind != 'retract' order by id desc limit 20").fetchall()
+            m.retract(rnd.choice(fs)[0], source='user')
+        elif op < 0.9:
+            rs = m.db.execute("select id from facts where kind = 'retract' order by id desc limit 5").fetchall()
+            if rs: m.restore(rnd.choice(rs)[0], source='user')
+        else:
+            b = m.new_batch(); k = rnd.choice(nodes)
+            g = m.set_node(None, source='ctm', title='g', parent=m.node(k)['parent'] if m.node(k) else None, batch=b); nodes.append(g)
+            if m.node(k) and k not in m.path(g): m.set_node(k, source='ctm', parent=g, batch=b)
+            if rnd.random() < 0.3: m.undo_batch(b, source='user')
+        m.commit()
+        assert snapshot(m) == snapshot(Memory(path)), f'caches differ after step {step}'
+
+
 def test_flow_send_return_continue_needs_proxy():
     f, sc, subs = setup()
     r = say(f, sc, 'build the uploader', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Uploader', 'purpose': 'upload files'}}])
@@ -254,6 +299,11 @@ def test_import_grouping_runs_in_parallel_rounds_until_every_node_fits():
     big = [x for x in m.nodes() if m.node(x)['title'] == 'A'][0]
     assert max(len(m.path(x)) for x in m.subtree(big)) >= 3                       # the largest grew the deepest
     assert sum(len(m.node_entries(x, kinds=('user',))) for x in m.subtree(big)) == 150   # nothing lost
+    kept = m._index()[0]
+    m._cache.pop('index'); m._live = None
+    fresh = m._index()[0]                                      # the index kept up to date in place equals a rebuilt one
+    norm = lambda ix: {n: {e: sorted(map(str, ps)) for e, ps in es.items() if ps} for n, es in ix.items() if any(es.values())}
+    assert norm(kept) == norm(fresh)
 
 
 def test_corrections_move_merge_ungroup_undo():

@@ -9,6 +9,7 @@ calls run in parallel, round after round, until every node shows SPAN or fewer; 
 a level at a time in parallel (the groups are folded later, when first read folded).
 
 python -m context_tree.fold.importer --ctm <ctm2 directory> --root <fold directory> [--threads 8] [--no-group] [--no-fold]
+python -m context_tree.fold.importer --root <fold directory> --resume     (group and fold what an interrupted import left)
 """
 import argparse
 import json
@@ -158,7 +159,8 @@ class _NoSubs:
 
 def main():
     ap = argparse.ArgumentParser(prog='python -m context_tree.fold.importer')
-    ap.add_argument('--ctm', required=True, help='a ctm2 directory (its ctm.sqlite is read only)')
+    ap.add_argument('--ctm', help='a ctm2 directory (its ctm.sqlite is read only)')
+    ap.add_argument('--resume', action='store_true', help='group and fold an earlier import that was interrupted')
     ap.add_argument('--root', required=True, help='the CTM-Fold directory to create (must not hold a memory yet)')
     ap.add_argument('--threads', type=int, default=8)
     ap.add_argument('--no-group', action='store_true')
@@ -166,20 +168,26 @@ def main():
     a = ap.parse_args()
     root = Path(a.root); root.mkdir(parents=True, exist_ok=True)
     db = root / 'fold.sqlite'
-    if db.exists(): raise SystemExit(f'{db} exists: import into an empty directory')
+    if a.resume and not db.exists(): raise SystemExit(f'{db} does not exist: nothing to resume')
+    if not a.resume and db.exists(): raise SystemExit(f'{db} exists: import into an empty directory, or --resume')
+    if not a.resume and not a.ctm: raise SystemExit('--ctm is needed for an import')
     logf = open(root / 'import.log', 'a', encoding='utf-8')
     t0 = time.time()
 
     def log(s):
         line = f'[{time.strftime("%H:%M:%S")}] {s}'
         print(line, flush=True); logf.write(line + '\n'); logf.flush()
-    ctm = Path(a.ctm)
-    if (ctm / 'vectors.sqlite').exists() and not (root / 'vectors.sqlite').exists():
-        shutil.copy(ctm / 'vectors.sqlite', root / 'vectors.sqlite')     # embeddings already computed (a cache)
     mem = Memory(str(db))
     flow = Fold(mem, _NoSubs())
     u0 = len(MD.USAGE)
-    nodes = import_ctm2(ctm / 'ctm.sqlite', mem, log)
+    if a.resume:
+        nodes = [k for k, n in mem.nodes().items() if n.get('imported') == 'ctm2' and not mem.fold(k)]
+        log(f'resuming: {len(nodes)} imported nodes not folded yet')
+    else:
+        ctm = Path(a.ctm)
+        if (ctm / 'vectors.sqlite').exists() and not (root / 'vectors.sqlite').exists():
+            shutil.copy(ctm / 'vectors.sqlite', root / 'vectors.sqlite')     # embeddings already computed (a cache)
+        nodes = import_ctm2(ctm / 'ctm.sqlite', mem, log)
     if not a.no_group:
         made, calls = group_all(flow, threads=a.threads, log=log)
         log(f'grouping: {len(made)} groups from {calls} calls')
