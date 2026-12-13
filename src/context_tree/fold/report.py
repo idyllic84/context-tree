@@ -8,8 +8,10 @@ import json
 import statistics
 from pathlib import Path
 
-CORRECTION = {'move': 'a message given to the wrong work (assign)', 'undo': 'an organization change undone (rules, works)',
-              'branch': 'a work edited (title, purpose, parent, status)', 'retry': 'a message handled again after a failure',
+CORRECTION = {'move': 'a message placed in the wrong node (place)', 'undo': 'an organization change undone (holds, nodes, groups)',
+              'node': 'a node edited or made by the user (title, purpose, status)', 'move_node': 'a node moved under another',
+              'merge': 'two nodes merged into one', 'ungroup': 'a group dissolved', 'open': 'a node opened on the page',
+              'retry': 'a message handled again after a failure',
               'resume': 'a cut-off sub conversation continued', 'release': 'a sub conversation taken to pi directly'}
 
 
@@ -28,9 +30,13 @@ def report(root, since=0.0):
                f"{sum(1 for p in parts if p.get('new') and not p.get('readonly'))}, read-only looks {sum(1 for p in parts if p.get('readonly'))}, "
                f"answered from the record {sum(1 for p in parts if p.get('answer'))}, asked the user first {sum(1 for p in parts if p.get('ask'))}")
     rets = [e for e in ev if e['kind'] == 'return']
-    kinds = collections.Counter(e.get('kind') for e in rets)
+    kinds = collections.Counter(e.get('reply_kind') for e in rets)
     out.append(f"returns: {len(rets)} {dict(kinds)}; continued automatically {sum(1 for e in rets if e.get('continued') and not e.get('proxy'))}; "
                f"questions answered for the user {sum(1 for e in rets if e.get('proxy'))}")
+    folds = [e for e in ev if e['kind'] == 'fold']
+    if folds:
+        out.append(f"folds in the background: {len(folds)} (failed {sum(1 for e in folds if e.get('failed'))}), groups made "
+                   f"{sum(len(e.get('groups') or []) for e in folds)}, median {statistics.median([e['seconds'] for e in folds]):.1f} s")
     tok = collections.defaultdict(lambda: [0, 0, 0])
     for e in ev:
         for u in e.get('usage') or []:

@@ -1,9 +1,10 @@
-"""The CTM-Fold application: the main conversation, sub conversations as pi sessions, and what the page shows and does.
+"""The CTM-Fold application: the main conversation, executors as pi sessions, and what the page shows and does.
 
-Everything that reads or writes memory runs on one worker thread. Pinned rules are judged after the message was sent on.
-Not losing work: memory is copied at every start and once a day; a sub conversation cut off by a stop of the application is
-listed on restart with Continue and Leave; a message whose handling failed stays recorded and can be handled again; any sub
-conversation can be released and continued in pi directly. Undo and Move change the index only, never the record.
+Everything that reads or writes memory runs on one worker thread. Holds are judged after the message was sent on. Folding and
+grouping run on a folder thread: it prepares on the worker, makes the model call itself, and applies on the worker, so the user's
+messages are handled between its steps. Not losing work: memory is copied at every start and once a day; an executor cut off by a
+stop of the application is listed on restart with Continue and Leave; a message whose handling failed stays recorded and can be
+handled again; any executor can be released and continued in pi directly. Undo, Move, Merge and Ungroup change the index only.
 """
 import json
 import queue
@@ -15,6 +16,8 @@ from pathlib import Path
 
 from context_tree.ctm2 import model as MD
 
+from . import judge as J
+from . import recall as R
 from . import views as V
 from .flow import Fold
 from .memory import Memory
@@ -23,6 +26,8 @@ from .runtime import PiSubs
 RESUME = ('Continue. (Your previous round was cut off before you finished: CTM stopped while you were working. '
           'First check what was already done - files, commands, state - then go on from there.)')
 BACKUP_KEEP, BACKUP_EVERY = 14, 24 * 3600
+RANK = {'words': 9, 'full': 8, 'own reply': 8, 'hold': 8, 'focus': 7, 'unfolded': 7, 'short': 5, 'folded': 5, 'recent': 4,
+        'path': 3, 'line': 2, 'counted': 1}
 
 
 def direct_command(cwd, session_file):
@@ -31,23 +36,27 @@ def direct_command(cwd, session_file):
 
 
 class FoldApp:
-    def __init__(self, root, *, pi_command=None, models=None, subs=None):
+    def __init__(self, root, *, pi_command=None, models=None, subs=None, embed=True):
         self.root = Path(root); self.root.mkdir(parents=True, exist_ok=True)
         (self.root / 'backups').mkdir(exist_ok=True)
         self.mem = Memory(str(self.root / 'fold.sqlite'))
         self.subscribers, self.jobs, self.closing, self.last_backup = [], queue.Queue(), False, 0.0
+        self.folds, self.fold_pending = queue.Queue(), set()
         self._events = open(self.root / 'events.jsonl', 'a', encoding='utf-8')   # timing, model use and corrections (report.py)
         self._backup('start')
         self.subs = subs or PiSubs(self.root, session_file=lambda sid: (self.mem.sub(sid) or {}).get('session_file'),
                                    on_return=lambda *a: self.later(lambda: self._returned(*a)),
                                    on_exit=lambda sid, code: self.later(lambda: self._exited(sid, code)), pi_command=pi_command)
-        from context_tree.pilot.vectors import VectorCache
-        self.vectors = VectorCache(self.root / 'vectors.sqlite')     # embeddings, cached on disk (rules close in meaning)
-        self.flow = Fold(self.mem, self.subs, models=models, embed=self.vectors.embed)
+        vec = None
+        if embed:
+            from context_tree.pilot.vectors import VectorCache
+            vec = VectorCache(self.root / 'vectors.sqlite').embed       # embeddings, cached on disk (recall by meaning)
+        self.flow = Fold(self.mem, self.subs, models=models, embed=vec)
         st = self.root / 'state.json'
         if st.exists(): self.flow.current = json.loads(st.read_text(encoding='utf-8')).get('current')
         self._recover()
         threading.Thread(target=self._work, daemon=True).start()
+        threading.Thread(target=self._folder, daemon=True).start()
         threading.Thread(target=self._timer, daemon=True).start()
 
     # ---- the worker -------------------------------------------------------------------------------------------------------
@@ -70,8 +79,9 @@ class FoldApp:
     def later(self, fn):
         self.jobs.put((fn, None))
 
-    def record(self, kind, **data):
-        self._events.write(json.dumps({'t': time.time(), 'kind': kind, **data}, ensure_ascii=False) + '\n'); self._events.flush()
+    def record(self, what, **data):
+        assert 'kind' not in data, 'the event kind is the first argument'
+        self._events.write(json.dumps({'t': time.time(), 'kind': what, **data}, ensure_ascii=False) + '\n'); self._events.flush()
 
     @staticmethod
     def _usage(u0):
@@ -85,6 +95,46 @@ class FoldApp:
 
     def _save(self):
         (self.root / 'state.json').write_text(json.dumps({'current': self.flow.current}), encoding='utf-8')
+
+    # ---- folding in the background ------------------------------------------------------------------------------------------
+    def schedule_fold(self, nid):
+        if nid and nid not in self.fold_pending:
+            self.fold_pending.add(nid); self.folds.put(nid)
+
+    def _folder(self):
+        f = self.flow
+        while not self.closing:
+            nid = self.folds.get()
+            if nid is None: break
+            u0, t0, groups = len(MD.USAGE), time.time(), []
+            try:
+                for _ in range(500):
+                    p = self.call(lambda: f.group_payload(nid))
+                    if not p: break
+                    out, _ = J.group(p, model=f.models['group'])
+                    made = self.call(lambda: f.apply_group(nid, p, out))
+                    if not made: break
+                    groups += made
+                p = self.call(lambda: f.fold_payload(nid))
+                parent = None
+                if p:
+                    out, _ = J.fold_node(f._call_payload(p), model=f.models['fold_node'])
+                    parent = self.call(lambda: f.apply_fold(nid, p, out))
+                self.record('fold', node=nid, groups=groups, parent=parent, seconds=round(time.time() - t0, 1), usage=self._usage(u0))
+                if parent: self.schedule_fold(parent)
+            except Exception as e:
+                self.record('fold', node=nid, failed=repr(e), seconds=round(time.time() - t0, 1), usage=self._usage(u0))
+            finally:
+                self.fold_pending.discard(nid)
+                self.publish({'type': 'changed'})
+
+    def _fold_what_was_read(self, eid):
+        """Nodes shown folded in the inputs a message caused, whose fold is missing or stale, are folded now (a fold is worth
+        making once it is read)."""
+        for d in self.mem.entries(kinds=('dispatch',), after=eid):
+            if d.get('user_entry') != eid: continue
+            for k, v in (d.get('shown') or {}).items():
+                if k.startswith('N') and v in ('folded', 'path', 'focus') and self.mem.node(k) and self.flow.stale(k): self.schedule_fold(k)
 
     # ---- not losing work ------------------------------------------------------------------------------------------------
     def _backup(self, why):
@@ -104,33 +154,34 @@ class FoldApp:
                 self.last_backup = time.time(); self.later(lambda: self._backup('daily'))
 
     def _recover(self):
-        """Sub conversations that were working when the application stopped: their processes ended with it."""
+        """Executors that were working when the application stopped: their processes ended with it."""
         for s in self.mem.subs():
             if s.get('state') == 'working':
                 self.mem.set_sub(s['id'], state='interrupted')
-                b = self.mem.branch(s.get('branch')) or {}
-                self.mem.add_entry('note', f"The sub conversation of {s.get('branch')} \"{b.get('title', '')}\" was cut off before it finished "
-                                           f"(CTM stopped while it was working).", note='interrupted', sub=s['id'], branch=s.get('branch'))
+                n = self.mem.node(s.get('node')) or {}
+                self.mem.add_entry('note', f"The sub conversation of {s.get('node')} \"{n.get('title', '')}\" was cut off before it finished "
+                                           f"(CTM stopped while it was working).", note='interrupted', sub=s['id'], node=s.get('node'))
         self.mem.commit()
 
     def _returned(self, sid, reply, files, aborted, tools=()):
         s = self.mem.sub(sid) or {}
         if aborted:
             self.mem.set_sub(sid, state='idle')
-            self.mem.add_entry('note', f"The sub conversation of {s.get('branch')} stopped.", note='stopped', sub=sid, branch=s.get('branch'))
+            self.mem.add_entry('note', f"The sub conversation of {s.get('node')} stopped.", note='stopped', sub=sid, node=s.get('node'))
             return
         u0, t0 = len(MD.USAGE), time.time()
         r = self.flow.on_return(sid, reply, files=files, tools=tools)
-        self.record('return', sub=sid, branch=s.get('branch'), kind=r.get('kind'), continued=r.get('continued'), proxy=bool(r.get('proxy')),
+        self.record('return', sub=sid, node=r.get('node'), reply_kind=r.get('kind'), continued=r.get('continued'), proxy=bool(r.get('proxy')),
                     chars=len(reply), seconds=round(time.time() - t0, 1), usage=self._usage(u0))
+        if not r.get('continued'): self.schedule_fold(r.get('node'))
         self._save()
 
     def _exited(self, sid, code):
         s = self.mem.sub(sid) or {}
         if code and s.get('state') == 'working':
             self.mem.set_sub(sid, state='interrupted')
-            self.mem.add_entry('note', f"The sub conversation of {s.get('branch')} ended unexpectedly ({code}); see logs/{sid}.log.",
-                               note='interrupted', sub=sid, branch=s.get('branch'))
+            self.mem.add_entry('note', f"The sub conversation of {s.get('node')} ended unexpectedly ({code}); see logs/{sid}.log.",
+                               note='interrupted', sub=sid, node=s.get('node'))
 
     # ---- the user's message -----------------------------------------------------------------------------------------------
     def message(self, text, selection=None):
@@ -139,19 +190,21 @@ class FoldApp:
     def _message(self, text, selection):
         u0, t0 = len(MD.USAGE), time.time()
         try:
-            r = self.flow.on_message(text, selection=selection, pin_rules=False)
+            r = self.flow.on_message(text, selection=selection, holds=False)
         except Exception as e:
             eid = self.mem.entries(kinds=('user',), newest=True, limit=1)[0]['id']
             self.mem.add_entry('note', f'CTM could not handle this message ({e}); nothing was sent.', note='failed', entry=eid)
             self.record('message', entry=eid, failed=True, error=repr(e), seconds=round(time.time() - t0, 1), usage=self._usage(u0))
             return {'entry': eid, 'failed': True}
         self.record('message', entry=r['entry'], selection=selection, seconds=round(time.time() - t0, 1), usage=self._usage(u0),
-                    parts=[{k: p.get(k) for k in ('branch', 'sub', 'new', 'readonly', 'ask', 'answer', 'found')} for p in r['parts']])
-        def rules():
-            u1 = len(MD.USAGE)
-            made = self.flow.pin_rules(r['entry'])
-            self.record('rules', entry=r['entry'], pinned=made, usage=self._usage(u1))
-        self.later(rules)
+                    parts=[{k: p.get(k) for k in ('node', 'sub', 'new', 'readonly', 'ask', 'answer', 'found', 'proposal')} for p in r['parts']])
+        if r.get('holds'):
+            def holds():
+                u1 = len(MD.USAGE)
+                made = self.flow.pin_holds(r['entry'])
+                self.record('holds', entry=r['entry'], made=made, usage=self._usage(u1))
+            self.later(holds)
+        self._fold_what_was_read(r['entry'])
         self._save()
         return {'entry': r['entry'], 'parts': r['parts']}
 
@@ -166,156 +219,175 @@ class FoldApp:
 
     def _op1(self, name, **kw):
         m, f = self.mem, self.flow
-        if name == 'move':                           # this message (or part) belongs to another work
-            return f.move(int(kw['entry']), kw.get('branch') or None, part=kw.get('part') or None, resend=kw.get('resend', True))
+        if name == 'move':                           # this message (or part) belongs to another node
+            return f.move(int(kw['entry']), kw.get('node') or None, part=kw.get('part') or None, resend=kw.get('resend', True))
+        if name == 'move_node':
+            return f.move_node(kw['id'], kw.get('parent') or None)
+        if name == 'merge':
+            return f.merge(kw['keep'], kw['gone'])
+        if name == 'ungroup':
+            return f.ungroup(kw['id'])
         if name == 'undo':
-            return {'fact': f.undo(int(kw['fact']))}
+            return {'undone': f.undo(int(kw['fact']))}
         if name == 'restore':                        # undo an undo
             return {'fact': m.restore(int(kw['fact']), source='user')}
-        if name == 'branch':                         # the user edits a work: title, purpose, parent, status, working directory
-            ch = {k: kw[k] for k in ('title', 'purpose', 'parent', 'status', 'working_dir', 'kind') if k in kw}
-            if 'parent' in ch and ch['parent'] and kw['id'] in m.path(ch['parent']): return {'error': 'that would make a cycle'}
-            return {'id': m.set_branch(kw.get('id') or None, source='user', **ch)}
+        if name == 'node':                           # the user edits a node: title, purpose, status, working directory; or a new one
+            ch = {k: kw[k] for k in ('title', 'purpose', 'status', 'working_dir') if k in kw}
+            if not kw.get('id'): ch['parent'] = kw.get('parent') or None
+            nid = m.set_node(kw.get('id') or None, source='user', **ch)
+            m.use(nid, 'edited by the user')
+            return {'id': nid}
+        if name == 'open':                           # the user opened a node on the page: a use
+            if m.node(kw.get('id')): m.use(kw['id'], 'opened by the user')
+            return {'ok': True}
         if name == 'stop':
-            return f._control(kw['branch'], 'stop', time.time())
+            return f._control(kw['node'], 'stop', time.time())
         if name == 'retry':                          # handle a recorded message again
             eid = int(kw['entry'])
-            if m.assignments(eid): return {'error': 'this message was handled'}
-            r = f.handle(eid, pin_rules=False)
-            self.later(lambda: f.pin_rules(eid))
+            if m.places(eid): return {'error': 'this message was handled'}
+            r = f.handle(eid, holds=False)
+            if r.get('holds'): self.later(lambda: f.pin_holds(eid))
             return {'entry': eid, 'parts': r['parts']}
         if name in ('resume', 'leave'):
             s = m.sub(kw['sub']) or {}
             if s.get('state') != 'interrupted': return {'error': 'this sub conversation is not interrupted'}
             if name == 'leave':
                 m.set_sub(kw['sub'], state='idle'); return {'ok': True}
-            b = m.branch(s.get('branch')) or {}
-            info = self.subs.send(kw['sub'], RESUME, new=not s.get('session_file'), cwd=b.get('working_dir') or None, readonly=bool(s.get('readonly')))
-            m.add_entry('dispatch', RESUME, sub=kw['sub'], branch=s.get('branch'), words=RESUME, auto=True)
+            info = self.subs.send(kw['sub'], RESUME, new=not s.get('session_file'), cwd=f.working_dir(s.get('node')) or None, readonly=bool(s.get('readonly')))
+            did = m.add_entry('dispatch', RESUME, sub=kw['sub'], node=s.get('last_node') or s.get('node'), words=RESUME, auto=True)
+            m.place(did, s.get('last_node') or s.get('node'), source='ctm')
             m.set_sub(kw['sub'], state='working', **({'session_file': info['session_file']} if info.get('session_file') else {}))
             return {'ok': True}
-        if name == 'release':                        # continue a sub conversation in pi directly
+        if name == 'release':                        # continue an executor in pi directly
             s = m.sub(kw['sub']) or {}
             if not s.get('session_file'): return {'error': 'no session file yet'}
             if not self.subs.release(kw['sub']): return {'error': 'it is working now; stop it or wait for the round to end'}
             m.set_sub(kw['sub'], state='released', why=kw.get('reason') or '')
-            b = m.branch(s.get('branch')) or {}
-            return {'command': direct_command(b.get('working_dir') or str(self.root / 'work' / kw['sub']), s['session_file'])}
+            return {'command': direct_command(f.working_dir(s.get('node')) or str(self.root / 'work' / kw['sub']), s['session_file'])}
         return {'error': f'unknown operation {name}'}
 
     # ---- what the page shows -------------------------------------------------------------------------------------------------
     def conversation(self, limit=400):
         es = self.mem.entries(kinds=('user', 'ctm', 'note'), newest=True, limit=limit)[::-1]
-        bs = self.mem.branches()
         out = []
         for e in es:
             if e['kind'] == 'user':
-                e['went'] = [{'fact': a['id'], 'part': a['data'].get('part'), 'branch': a['data'].get('branch'),
-                              'title': (bs.get(a['data'].get('branch')) or {}).get('title')} for a in self.mem.assignments(e['id'])]
+                e['went'] = [{'fact': p['id'], 'part': p['data'].get('part'), 'node': p['data'].get('node'),
+                              'title': (self.mem.node(p['data'].get('node')) or {}).get('title')} for p in self.mem.places(e['id'])]
             if e['kind'] == 'note' and e.get('note') == 'interrupted':
                 e['open'] = (self.mem.sub(e['sub']) or {}).get('state') == 'interrupted'
             if e['kind'] == 'note' and e.get('note') == 'failed':
-                e['open'] = not self.mem.assignments(e['entry'])
+                e['open'] = not self.mem.places(e['entry'])
             out.append(e)
         return out
 
     def tree(self):
-        bs = self.mem.branches()
-        working = set(self.subs.working()) if hasattr(self.subs, 'working') else set()
-        return {'current': self.flow.current, 'branches': [
-            dict(b, last=V.last_activity(self.mem, k), working=any(s['id'] in working for s in self.mem.subs(k)),
-                 waiting=any(s.get('state') == 'waiting' for s in self.mem.subs(k)))
-            for k, b in bs.items() if b.get('status') != 'merged']}
-
-    def branch(self, bid):
         m = self.mem
-        b = m.branch(bid)
-        if not b: return {'error': 'no such work'}
-        hist = []
-        for e in m.branch_entries(bid):
-            if e['kind'] == 'dispatch': continue
-            hist.append({'id': e['id'], 'kind': e['kind'], 'at': e['at'], 'text': e['text'], 'parts': e.get('parts'),
-                         'fold': m.fold(e['id']) if e['kind'] == 'return' else None})
-        path = set(m.path(bid))
-        rules = [r for r in m.rules() if r.get('scope') == 'global' or r.get('branch') in path or str(r.get('scope', '')).startswith('object:')]
-        subs = []
-        for s in m.subs(bid):
-            subs.append(dict(s, command=direct_command(b.get('working_dir') or str(self.root / 'work' / s['id']), s['session_file']) if s.get('session_file') else None))
-        changes = []                                 # the organization of this work: what CTM and the user changed, with undo
-        for f in m.history('branch', bid):
-            changes.append({'fact': f['id'], 'at': f['at'], 'source': f['source'], 'what': 'work ' + ('created' if not f['replaces'] else 'changed')
-                            + ': ' + ', '.join(f"{k}={v}" for k, v in f['data'].items() if v), 'undo': f['replaces'] is not None})
-        for f in m.db.execute("select id from facts where kind='rule' and data like ?", (f'%"branch": "{bid}"%',)).fetchall():
-            x = m.fact(f[0])
-            changes.append({'fact': x['id'], 'at': x['at'], 'source': x['source'], 'what': f"rule pinned: {x['data'].get('text')}"
-                            + (f" (replaces {', '.join(x['data'].get('replaced') or [])})" if x['data'].get('replaced') else ''), 'undo': True})
+        base = R.base_levels(m)
+        working = set(self.subs.working()) if hasattr(self.subs, 'working') else set()
+        out = []
+        for k, n in m.nodes().items():
+            if n.get('status') == 'merged': continue
+            f = m.fold(k) or {}
+            out.append({'id': k, 'parent': n.get('parent'), 'title': n.get('title'), 'status': n.get('status'),
+                        'heat': round(base.get(k, -10), 2), 'last': m.last_entry_at(k), 'parts': len(R.visible_children(m, k)),
+                        'folded': bool(f), 'state': f.get('state'), 'folding': k in self.fold_pending,
+                        'working': any(s['id'] in working for s in m.subs(k)), 'waiting': any(s.get('state') == 'waiting' for s in m.subs(k))})
+        return {'current': self.flow.current, 'nodes': out}
+
+    def node(self, nid):
+        m = self.mem
+        n = m.node(nid)
+        if not n: return {'error': 'no such node'}
+        f = m.fold(nid)
+        subs = [dict(s, command=direct_command(self.flow.working_dir(nid) or str(self.root / 'work' / s['id']), s['session_file']) if s.get('session_file') else None)
+                for s in m.subs(nid)]
+        changes = []                                 # how this node was organized: what CTM and the user changed, with undo
+        for x in m.history('node', nid):
+            changes.append({'fact': x['id'], 'at': x['at'], 'source': x['source'], 'batch': x['data'].get('batch'),
+                            'what': ('created' if not x['replaces'] else 'changed') + ': ' + ', '.join(f"{k}={v}" for k, v in x['data'].items() if v and k != 'batch')})
+        for h in m.holds():
+            if h.get('node') == nid:
+                changes.append({'fact': h['fact'], 'at': h['at'], 'source': h['source'], 'what': f"holds: {h.get('text')}"
+                                + (f" (replaces {', '.join(h.get('replaced') or [])})" if h.get('replaced') else '')})
         live = m._current_ids()
         for c in changes: c['current'] = c['fact'] in live
-        return {'branch': b, 'kept': V.kept(m, bid), 'path': [{'id': x, 'title': (m.branch(x) or {}).get('title')} for x in reversed(m.path(bid))],
-                'children': [{'id': c, 'title': (m.branch(c) or {}).get('title')} for c in m.children(bid)],
-                'history': hist, 'rules': rules, 'subs': subs, 'changes': sorted(changes, key=lambda c: -c['at'])}
+        stale = self.flow.stale(nid)
+        return {'node': n, 'fold': f, 'stale': stale, 'folding': nid in self.fold_pending,
+                'path': [{'id': x, 'title': (m.node(x) or {}).get('title')} for x in reversed(m.path(nid))],
+                'holds': V.holds_for(m, nid), 'subs': subs, 'changes': sorted(changes, key=lambda c: -c['at'])}
 
-    RANK = {'full': 7, 'own reply': 7, 'words': 7, 'kept': 6, 'shortened': 5, 'folded': 4, 'nearby': 3, 'recent': 3, 'line': 2, 'counted': 1}
+    def _inputs(self, nid):
+        """The inputs sent for work in this node or under it, oldest first."""
+        ds = [d for x in self.mem.subtree(nid) for d in self.mem.node_entries(x, kinds=('dispatch',)) if d.get('shown')]
+        return sorted(ds, key=lambda d: d['id'])
 
-    def session(self, bid, before=None, limit=300):
-        """A work's record as a session, with the fold structure: how each entry appears in the last input sent to the work's
-        sub conversation (`last`), and what that sub conversation has seen in all its inputs and its own replies (`has`, the most
-        complete form wins; pi's own compaction of the session is not visible here). The inputs' sections and sizes."""
+    def session(self, nid):
+        """How the memory was cut for the last input of work in this node: its sections and sizes, how its holds were chosen,
+        the levels, and what that executor has in all its inputs (`has`: the most complete form of each node or entry)."""
         m = self.mem
-        b = m.branch(bid)
-        if not b: return {'error': 'no such work'}
-        es = m.branch_entries(bid)
-        sent = [e for e in es if e['kind'] == 'dispatch' and e.get('shown')]
+        n = m.node(nid)
+        if not n: return {'error': 'no such node'}
+        sent = self._inputs(nid)
         last = sent[-1] if sent else None
-        last_lv = {k: v for k, v in ((last or {}).get('shown') or {}).items() if not k.startswith('_')}
+        if not last: return {'node': {'id': nid, 'title': n.get('title')}, 'sent': None}
+        mine = [d for d in sent if d.get('sub') == last.get('sub')]
         has = {}
-        if last:
-            mine = [d for d in sent if d.get('sub') == last.get('sub')]
-            for d in mine:
-                for k, v in (d.get('shown') or {}).items():
-                    if not k.startswith('_') and self.RANK.get(v, 0) > self.RANK.get(has.get(k), 0): has[k] = v
-            for e in es:
-                if e['kind'] == 'return' and e.get('sub') == last.get('sub'): has[str(e['id'])] = 'own reply'
-        kept_ids = {line.split(']')[0][3:] for line in V.kept(m, bid).split('\n') if line.startswith('- [#')}
-        total = len(es)
-        if before: es = [e for e in es if e['id'] < int(before)]
-        more, es = len(es) > limit, es[-limit:]
+        for d in mine:
+            for k, v in (d.get('shown') or {}).items():
+                if not k.startswith('_') and RANK.get(v, 0) > RANK.get(has.get(k), 0): has[k] = v
+        for x in m.subtree(nid):
+            for e in m.node_entries(x, kinds=('return',)):
+                if e.get('sub') == last.get('sub'): has[f"#{e['id']}"] = 'own reply'
+        lv = {k: v for k, v in (last.get('shown') or {}).items() if not k.startswith('_')}
+        count = lambda d: {v: sum(1 for x in d.values() if x == v) for v in set(d.values())}
+        first = next((d for d in mine if d.get('new')), None)
+        here = set(m.subtree(nid))
+        elsewhere = []
+        for k, v in has.items():                     # what the executor got from outside this node
+            if k.startswith('N') and k not in here and m.node(k):
+                elsewhere.append({'id': k, 'title': m.node(k).get('title'), 'has': v, 'last': lv.get(k)})
+            elif k.startswith('#'):
+                ps = m.places(int(k[1:]))
+                if ps and not any(p['data'].get('node') in here for p in ps):
+                    e = m.entry(int(k[1:]))
+                    elsewhere.append({'id': k, 'title': R.entry_line(m, e, 80) if e else k, 'has': v, 'last': lv.get(k)})
+            elif k.startswith('H'):
+                h = m.one('hold', k)
+                if h: elsewhere.append({'id': k, 'title': h['data'].get('text'), 'has': v, 'last': lv.get(k), 'hold': True})
+        return {'node': {'id': nid, 'title': n.get('title')},
+                'sent': {'entry': last['id'], 'at': last['at'], 'sub': last.get('sub'), 'new': last.get('new'), 'chars': len(last['text']),
+                         'sections': (last.get('shown') or {}).get('_sections'), 'holds': (last.get('shown') or {}).get('_holds')
+                         or ((first or {}).get('shown') or {}).get('_holds'),
+                         'levels': count(lv), 'has_levels': count(has), 'inputs': len(mine), 'sub_state': (m.sub(last.get('sub')) or {}).get('state'),
+                         'first': {'entry': first['id'], 'chars': len(first['text'])} if first and first is not last else None},
+                'last': lv, 'has': has, 'elsewhere': elsewhere}
+
+    def children(self, nid):
+        """A node's visible children for the page (lazily, one level at a time)."""
+        m = self.mem
         out = []
-        for e in es:
-            k = str(e['id'])
-            x = {'id': e['id'], 'kind': e['kind'], 'at': e['at'], 'last': last_lv.get(k), 'has': has.get(k), 'kept': k in kept_ids}
-            if e['kind'] == 'dispatch':
-                sh = e.get('shown') or {}
-                x.update(sub=e.get('sub'), new=e.get('new'), readonly=e.get('readonly'), auto=bool(e.get('auto') or e.get('proxy')),
-                         words=(e.get('words') or '')[:300], chars=len(e['text']), sections=sh.get('_sections'), rules=sh.get('_rules'))
+        for c in R.visible_children(m, nid):
+            if c['type'] == 'node':
+                k = c['id']; f = m.fold(k) or {}
+                out.append({'type': 'node', 'id': k, 'title': (m.node(k) or {}).get('title'), 'identity': f.get('identity') or (m.node(k) or {}).get('purpose'),
+                            'holds_now': f.get('holds_now'), 'open': f.get('open'), 'parts': len(R.visible_children(m, k)), 'at': c['at']})
             else:
-                x.update(text=e['text'], parts=e.get('parts'), fold=m.fold(e['id']) if e['kind'] == 'return' else None,
-                         relay=e.get('relay'), route=e.get('route'))
-            out.append(x)
-        info = None
-        if last:
-            sh = last.get('shown') or {}
-            first = next((d for d in sent if d.get('sub') == last.get('sub') and d.get('new')), None)
-            levels = {}
-            for v_ in last_lv.values(): levels[v_] = levels.get(v_, 0) + 1
-            hv = {}
-            for v_ in has.values(): hv[v_] = hv.get(v_, 0) + 1
-            info = {'entry': last['id'], 'at': last['at'], 'sub': last.get('sub'), 'new': last.get('new'), 'chars': len(last['text']),
-                    'sections': sh.get('_sections'), 'rules': sh.get('_rules') or ((first or {}).get('shown') or {}).get('_rules'),
-                    'levels': levels, 'has_levels': hv, 'inputs': len([d for d in sent if d.get('sub') == last.get('sub')]),
-                    'first': {'entry': first['id'], 'at': first['at'], 'chars': len(first['text']), 'sections': (first.get('shown') or {}).get('_sections')} if first and first is not last else None,
-                    'sub_state': (m.sub(last.get('sub')) or {}).get('state')}
-        return {'branch': {'id': bid, 'title': b.get('title')}, 'entries': out, 'more': more, 'total': total, 'sent': info}
+                e = c['entry']
+                out.append({'type': 'entry', 'id': f"#{e['id']}", 'kind': e['kind'], 'at': e['at'], 'text': R.NL.join(e.get('parts') or []) or e['text'],
+                            'short': (m.fold(e['id']) or {}).get('done') if e['kind'] == 'return' else None})
+        return {'node': nid, 'children': out}
 
     def entry_text(self, eid):
-        e = self.mem.entry(int(eid))
+        e = self.mem.entry(int(str(eid).lstrip('#')))
         return {'id': e['id'], 'kind': e['kind'], 'text': e['text']} if e else {'error': 'no such entry'}
 
     def status(self):
-        return {'working': self.subs.working() if hasattr(self.subs, 'working') else []}
+        return {'working': self.subs.working() if hasattr(self.subs, 'working') else [], 'folding': sorted(self.fold_pending)}
 
     def shutdown(self):
         self.closing = True
+        self.folds.put(None)
         try: self.subs.close()
         except Exception: pass
         try: self.call(lambda: self.mem.commit(), timeout=30)

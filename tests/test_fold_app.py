@@ -35,10 +35,11 @@ def test_app_with_pi_subs():
     fake = os.path.join(tmp, 'fake_pi.py'); open(fake, 'w', encoding='utf-8').write(FAKE_PI)
     sc = Script(); J.ask = sc
     root = os.path.join(tmp, 'fold')
-    app = FoldApp(root, pi_command=[sys.executable, fake])
+    app = FoldApp(root, pi_command=[sys.executable, fake], embed=False)
     assert len(list((app.root / 'backups').glob('fold-*-start.sqlite'))) == 1
     # a message to a new work: a pi sub conversation runs it; its reply is folded and relayed
-    sc.q['assign'] = [{'parts': [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Notes'}}]}]
+    sc.q['place'] = [{'parts': [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'Notes'}}]}]
+    sc.q['fold_node'] = [{'identity': 'the notes', 'cues': ['notes'], 'state': 'finished', 'contents': []}] * 3
     sc.q['fold'] = [{'done': 'wrote the notes', 'kind': 'completed', 'relay': 'The notes are written.'}]
     r = app.message('Write the notes')
     sid = r['parts'][0]['sub']
@@ -47,15 +48,20 @@ def test_app_with_pi_subs():
     assert conv[0]['kind'] == 'user' and conv[0]['went'][0]['title'] == 'Notes' and conv[-1]['text'] == 'The notes are written.'
     sub = app.call(lambda: app.mem.sub(sid))
     assert sub['session_file'] and os.path.exists(sub['session_file']) and sub['state'] == 'idle'
-    page = app.call(lambda: app.branch('B1'))
-    assert [h for h in page['history'] if h['kind'] == 'return'][-1]['fold']['done'] == 'wrote the notes' and page['subs'][0]['command'].endswith(f'pi --session "{sub["session_file"].replace(chr(92), "/")}"')
+    page = app.call(lambda: app.node('N1'))
+    assert page['subs'][0]['command'].endswith(f'pi --session "{sub["session_file"].replace(chr(92), "/")}"')
+    kids = app.call(lambda: app.children('N1'))['children']
+    assert [c for c in kids if c.get('kind') == 'return'][-1]['short'] == 'wrote the notes'
+    wait(lambda: app.call(lambda: app.mem.fold('N1')) is not None)          # folded in the background after the return
+    ses = app.call(lambda: app.session('N1'))
+    assert ses['sent']['sections'] and ses['last'].get('N1') == 'focus'
     # a stop of the application while the sub conversation works: recovered on restart, continued in the same session
-    sc.q['assign'] = [{'parts': [{'text': 'all', 'to': 'B1', 'do': 'send'}]}]
+    sc.q['place'] = [{'parts': [{'text': 'all', 'to': 'N1', 'do': 'send'}]}]
     app.message('Now add a summary HANG')
     wait(lambda: app.status()['working'])
     app.shutdown()
     sc2 = Script(); J.ask = sc2
-    app2 = FoldApp(root, pi_command=[sys.executable, fake])
+    app2 = FoldApp(root, pi_command=[sys.executable, fake], embed=False)
     notes = [e for e in app2.call(app2.conversation) if e.get('note') == 'interrupted' and e['open']]
     assert len(notes) == 1 and notes[0]['sub'] == sid
     sc2.q['fold'] = [{'done': 'added the summary', 'kind': 'completed', 'relay': 'Summary added.'}]
@@ -65,20 +71,20 @@ def test_app_with_pi_subs():
     assert not [e for e in app2.call(app2.conversation) if e.get('note') == 'interrupted' and e['open']]
     # a message whose handling failed stays recorded and is handled again
     def boom(p): raise RuntimeError('model down')
-    sc2.q['assign'] = [boom]
+    sc2.q['place'] = [boom]
     r = app2.message('Translate the notes')
     assert r['failed'] and [e for e in app2.call(app2.conversation) if e.get('note') == 'failed' and e['open']]
-    sc2.q['assign'] = [{'parts': [{'text': 'all', 'to': 'B1', 'do': 'send'}]}]
+    sc2.q['place'] = [{'parts': [{'text': 'all', 'to': 'N1', 'do': 'send'}]}]
     sc2.q['fold'] = [{'done': 'translated', 'kind': 'completed', 'relay': 'Translated.'}]
     assert app2.op('retry', entry=r['entry'])['parts']
     wait(lambda: any(e['text'] == 'Translated.' for e in app2.call(app2.conversation)))
     # release for pi directly; a rule pinned and undone
     out = app2.op('release', sub=sid)
     assert 'pi --session' in out['command'] and app2.call(lambda: app2.mem.sub(sid))['state'] == 'released'
-    rid, fid = app2.call(lambda: app2.mem.pin({'type': 'constraint', 'text': 'keep it short', 'scope': 'branch', 'branch': 'B1'}, source='ctm'))
-    assert any(c['what'].startswith('rule pinned: keep it short') and c['current'] for c in app2.call(lambda: app2.branch('B1'))['changes'])
+    hid, fid = app2.call(lambda: app2.mem.hold({'type': 'constraint', 'text': 'keep it short', 'scope': 'node', 'node': 'N1'}, source='ctm'))
+    assert any(c['what'].startswith('holds: keep it short') and c['current'] for c in app2.call(lambda: app2.node('N1'))['changes'])
     app2.op('undo', fact=fid)
-    assert not app2.call(lambda: app2.mem.rules())
+    assert not app2.call(lambda: app2.mem.holds())
     app2.shutdown()
     from context_tree.fold.report import report
     rep = report(root)                                     # timing, model use and corrections from the events log

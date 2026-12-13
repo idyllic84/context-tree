@@ -68,7 +68,8 @@ When CTM stops or fails, the pilot keeps the work going:
 
 ## CTM-Fold
 
-A second implementation under construction ([fold-design.md](fold-design.md)): one main conversation whose record is primary.
+A second implementation under construction ([fold-design.md](fold-design.md)): one main conversation whose record is primary,
+indexed by one tree of untyped, nested folds.
 
 ```sh
 python -m context_tree.fold --root <directory> [--port 8766] [--open]

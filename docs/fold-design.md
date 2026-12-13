@@ -65,17 +65,36 @@ changed), `note`. Entries are never changed; everything below is an index over t
 
 ### 3.3 Nodes
 
-A node has an id, a parent, a title (a short handle the user recognizes), and its **folded form**: what it is for, what was done,
-what holds now inside it (decisions, approaches rejected, findings, each citing the children it comes from), its state (open,
-finished, waiting for the user, abandoned) and what is open. Its children are entries and nodes, in time order; a child node's time
-is its first entry's. Optional attributes: a working directory (inherited down the tree), executors (sub conversations) attached to
-it, the holds scoped to it. The root is the main conversation.
+A node has an id, a parent, a title (a short handle the user recognizes) and its **folded form**. Its children are entries and
+nodes, in time order; a child node's time is its first entry's. Optional attributes: a purpose (in the user's words), a state (open,
+working, waiting, finished, abandoned), a working directory (inherited down the tree), the nodes it builds on, executors (sub
+conversations) attached to it, the holds scoped to it. The root is the main conversation.
+
+**What a fold is for.** Folding reduces the burden of memory; the details stay in the record and are unfolded when needed. A folded
+form is therefore not a store of content: it lets whoever reads it, without reading the details, (1) decide rightly whether to open
+it, and (2) know what must be known when it is not opened. Its readers: *place* (which node a new message belongs to: it needs what
+tells this node apart from its neighbours), an executor (to go on: it needs what holds now, and to know what it can ask for),
+*answer* (where the answer is), the user on the page (to recognize it), the parent's fold (to fold it further). So a folded form has
+three parts and nothing else:
+- **Identity and cues**: what it is, the objects, files, names and terms involved - what makes it recognizable, tells it apart from
+  its neighbours and lets it be found by meaning.
+- **What holds now**: the state, the decisions in force and the approaches rejected, findings (where things are, how they work), what
+  is open - each citing the children it comes from; what was replaced is left out.
+- **Contents**: one line per child saying what is in it, so a reader knows which one to open.
+
+Not the story of the process ("first A, then B was found, then C was tried"). The costs: a missing cue hides something relevant and
+nobody opens it - a silent miss, the worst error; a missing conclusion makes an executor redo work or contradict a decision; a long
+fold does not reduce the burden. So cues are kept generously (names and objects are cheap), details are not.
+
+**When to fold.** Groups follow event boundaries - where a purpose changes or a unit of work closes - as people segment experience;
+`SPAN` is the size limit, not the reason. A node is folded when it is read in folded form (it left the working memory of a view):
+a fold nobody reads is not worth its cost, so folds are made after a node is first shown folded or when a change reaches a node
+whose fold is in use, in the background.
 
 A long entry (a return, a long message) also has a **short form**: the summary of a return written when it comes back, or the first
 lines of a message.
 
-**Span.** A node shows at most `SPAN` children one by one. When its children not yet grouped exceed `SPAN`, the fold of that node
-groups them, by meaning and not by adjacency in time (the user's messages interleave), into new child nodes. Depth therefore grows
+**Span.** A node shows at most `SPAN` children one by one. When its children exceed `SPAN`, a grouping judgment groups them, by meaning and not by adjacency in time (the user's messages interleave), into new child nodes. Depth therefore grows
 where the material grows, about logarithmically in its size, and every judgment over a node reads at most `SPAN` children's short or
 folded forms: **the input of every judgment is bounded whatever the length of the history**. A node left with a single child is
 shown as that child (the chain is skipped in views, the node stays).
@@ -94,6 +113,10 @@ memory. Uses:
 
 For one view, activation adds a spread from the current focus (ACT-R's context term): closeness in the tree to the focus node and
 closeness in meaning to the words at hand (embeddings). `priority = base + spread`.
+
+**Reconsolidation.** When a node is unfolded on request, its folded form did not let the reader decide without opening it, or did
+not hold what was needed: what was looked for is recorded with the use, and the next fold of that node adds it to its cues. Folds
+become better cues the more they are used.
 
 **Holds are not subject to activation** (3.5): a requirement that is rarely mentioned ("never touch production") still holds.
 Activation decides how much of the episodes is shown, never whether a requirement applies.
@@ -129,17 +152,25 @@ A view is computed by code for one call; nothing in it is stored as memory. Ever
 children shown), the others folded (their folded form) or as one line (title and state); entries in full, as their short form or as
 one line.
 
-- **The cut around a focus** (the node an executor works in, or the node a question is about): its path from the root unfolded, each
-  ancestor showing its children as one line each (the work around); the focus unfolded, its latest children in full (the working
-  memory, whatever their activation); then every shown node or entry whose priority is above the threshold `τ` is unfolded or shown
-  in full, recursively. Size follows from the structure (at most `SPAN` children per unfolded node) and from what is active, not
-  from a budget; if an input would exceed the model's real limit, `τ` is raised for that input and the event is logged (a safety
-  limit, checked against how often it fires).
+- **Recall: entry points.** As in remembering, a view starts from several entry points, not from one place in the tree:
+  1. *working memory*: the focus node (where the executor works, what the question is about) with its latest children, and the
+     recent conversation;
+  2. *cues*: what the words at hand name or mean - nodes whose identity is close in meaning to the words, then, inside them, entries
+     close in meaning (any depth: a detail can be recalled directly); an identifier the user writes that occurs verbatim proposes a
+     candidate, the decision stays with the model;
+  3. *familiarity*: the nodes with the highest base activation (used often and lately);
+  4. *association*: from these, the nodes linked to them - the nodes they build on, the siblings next to them in time.
+  Each candidate's priority is `base + spread`; those above the threshold `τ` are taken.
+- **The cut.** Every entry point brings its path from the root, each ancestor as its title and identity (recalling a detail brings
+  back the context it happened in); the focus is unfolded, its latest children in full whatever their activation; an entry point is
+  shown as its folded form, unfolded further while its parts are above `τ`; everything else is one line or absent. The first view
+  is lean on purpose: the folded forms say what is inside, so what is missing can be asked for. Size follows from the structure (at
+  most `SPAN` children per unfolded node) and from what is active, not from a budget; if an input would exceed the model's real
+  limit, `τ` is raised for that input and the event is logged (a safety limit, checked against how often it fires).
 - **Holds for a focus**: every hold scoped to a node on its path and to the root, and the object holds closest in meaning to the
   focus when there are many; always in the user's words, at any distance.
-- **The overview for placing a message**: the nodes above `τ` given the recent conversation as the context of spread (what is
-  being worked on), plus the nodes closest in meaning to the message (candidates for scale and attention), each with its path,
-  state and folded form; what each node waits for the user to answer.
+- **The overview for placing a message**: the same recall, with the message and the recent conversation as cues and the last
+  focus as working memory: the candidate nodes with their paths, states and folded forms; what each node waits for the user to answer.
 - **Recent conversation**: the last turns of the main conversation in original text, whatever node they belong to.
 - Any node or entry can be unfolded by its id: by the user on the page, by a judgment (a signal in its output), by an executor (it
   asks; the return's fold passes it on, 5.2). Every unfolding on request is a use.
@@ -176,10 +207,13 @@ holds given); the page shows it.
    the user's words. An executor's question the user's words already settle is answered for the user (*proxy*, which cites what it
    rests on); irreversible actions need the user's explicit words.
 3. Code records the fold, relays, continues an executor that stopped within its task (at most `MAX_CONTINUES`).
-4. *Fold the node* (a call, in the background, after the relay; returns arriving meanwhile are folded together): the node's new
-   folded form from its children's forms; when its ungrouped children exceed `SPAN`, or a part of them clearly forms a unit, the
-   groups (children, title); whether the change matters to the parent. Ancestors marked stale are refolded when a view needs their
-   folded form, or in the background when idle - each refold reads only its own children, so each is bounded.
+4. *Fold the node* (a call, in the background, after the relay; returns arriving meanwhile are folded together): the node's
+   identity and cues, what holds now, its contents, from its children's forms and the cues recorded by earlier unfoldings; whether
+   the change matters to the parent (then the parent is refolded the same way, up the path while it matters).
+5. *Group* (a call, only when a node's children exceed `SPAN`): which children form units - by meaning and event boundaries, the
+   ongoing latest ones left as they are - each with a title and an identity line; the new nodes' full folds follow when they are
+   first read folded. Long histories are grouped in bounded batches, oldest first, so a node of thousands of entries becomes a few
+   levels without any call reading more than a few `SPAN`s of children.
 
 Refolding is from the children, never by editing the node's previous folded form, so summaries are not summaries of summaries
 of themselves; holds, which do not pass through folds, carry the requirements at any depth.
@@ -238,8 +272,9 @@ Blocks of this design, each on windows not used before, with labels agreed by tw
 the executors needed later):
 
 1. *Place*: the agreed existing and new works and pairs kept apart or together, against the first version (assign candidate C).
-2. *Fold the node*: whether the groups match the units the annotators see (pairs in the same group), and whether every claim of a
-   folded form is supported by its children.
+2. *Fold the node*: whether a reader given only the folded form decides rightly to open it - for what later replies actually
+   needed from inside (from hindsight), opened or missed, and for unrelated needs, opened needlessly; whether every claim of a folded
+   form is supported by its children; whether the groups match the units the annotators see (pairs in the same group).
 3. *Delivery over long works*: the works of more than 75 messages; what later replies needed from far back (decisions, rejected
    approaches, state, requirements), in the cut given to a new executor - against the first version and ctm2.
 4. *Activation*: offline, without model calls: whether `base + spread` predicts which earlier nodes and entries are needed next
@@ -361,25 +396,29 @@ guidance; structure maintenance (Goals, parents, merge proposals); milestones of
 
 ## 9. Implementation and status
 
+The tree of untyped, nested folds (sections 3-7) is implemented and tested offline; its evaluation (7b) is next. The first version
+is in the Git history (until commit `3cf6dad`).
+
 | Module | What it does |
 |---|---|
-| `memory.py` | The record (entries) and the index (facts) in SQLite, both append-only; current and as-of reads; undo (`retract`) and undoing an undo; branches, assignments, rules, folds, sub conversations |
-| `views.py` | Outline (L0 for all, L1 near the focus), a branch unfolded (latest returns in full, earlier ones as folds), pinned rules (object rules only where the work mentions the object), recent conversation; the input of a new sub conversation and what a reused one receives (the words, the whole rule set when it changed, corrections, what was said elsewhere since) |
-| `judge.py` | The judgments: assign, answer, rules, fold, proxy (answer an agent's question from the user's words) |
-| `flow.py` | A user message (recorded first, then handled, so a failed handling can be repeated), a return (folded, relayed or continued), corrections (move, undo) |
-| `runtime.py` | Sub conversations as pi RPC sessions; one modifying sub conversation per working directory |
-| `report.py` | The usage report from `events.jsonl`: waiting time, model use per role, corrections by kind, questions answered for the user, where the user went around CTM |
-| `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: conversation; works; the selected work's session with its fold structure (each input records how every entry appeared in it - in full, folded, one line, counted, still holding; the panel shows the last input's sections and sizes and how its rules were chosen, groups the episodes by how they were folded, and switches between what the work's agent has seen in all its inputs and the last input only; any input can be read as sent); a work's page with rules, the words that still hold, sub conversations (continue in pi directly) and how the work was organized (undo) |
+| `memory.py` | The record (entries) and the index (facts) in SQLite, both append-only; current and as-of reads; undo (`retract`), undoing an undo, and batches undone together (a grouping, a merge - with what was later done to the nodes they made); nodes, placements, holds, folds, executors; uses in their own table on the activity clock |
+| `recall.py` | Activation (ACT-R base level over uses, a node used whenever the user's words land in its subtree; spread from the focus in the tree, in meaning and through builds-on); entry points; the cut (paths, the focus unfolded with its working memory in full, children by priority as unfolded, folded, short or one line; other entry points folded with what inside them is closest in meaning); unfolding on request (a use, with what was looked for) |
+| `views.py` | Holds for a node (the path's and the root's, object holds closest in meaning), recent conversation, what waits for the user, the overview for placing a message, the input of a new executor and what a continuing one receives |
+| `judge.py` | The judgments: place, holds, fold the return, fold the node, group, answer, proxy |
+| `flow.py` | A user message (recorded first, then placed - with up to two looks inside nodes - sent, answered or asked about; holds only when place signals them); an executor's return (short form, relay, continue, the earlier material it asks for, proxy); folding and grouping in three steps (prepare, call, apply) so the call can run off the worker; corrections (move an entry or a node, merge, dissolve, undo) |
+| `runtime.py` | Executors as pi RPC sessions; one modifying executor per working directory |
+| `report.py` | The usage report from `events.jsonl`: waiting time, model use per role, background folds, corrections by kind |
+| `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: the tree with each node's activation; the conversation; a node's page (its folded form in three parts, what holds there, executors, how it was organized, with undo of a batch as a whole); the memory as an agent got it (the last input's sections and sizes, how holds were chosen, the cut as a tree to open level by level with each node and entry marked as it appeared, what came from elsewhere; what the executor has from all its inputs, or the last input only) |
 
 Run: `python -m context_tree.fold --root <directory> [--port 8766] [--open]` (the directory is private: keep it outside Git).
-Not losing work, as in the pilot: memory copied at every start and daily (14 kept); sub conversations cut off by a stop are listed
-with Continue and Leave; a message whose handling failed can be handled again; any sub conversation can be released for pi.
+Not losing work, as in the pilot: memory copied at every start and daily (14 kept); executors cut off by a stop are listed with
+Continue and Leave; a message whose handling failed can be handled again; any executor can be released for pi.
 
-Models per role (as measured for ctm2): assign and fold `gemini-4-argon`, rules and answer `gemini-3.8-flash`.
+Tests: `tests/test_fold.py` (record, index and batches; flow; holds; an ancestor's executor continuing in a part; grouping that
+nests and bounds every call; activation and the cut; holds at any distance; corrections; answers that unfold and cite; place
+looking inside; merge proposals), `tests/test_fold_app.py` (the application with a fake pi: return, background fold, recovery
+after a stop, retry, release, undo). Found while rewriting: events of returns were never written (an argument clash in the event
+log), so the first version's usage reports counted no returns.
 
-Tests: `tests/test_fold.py` (record and index, flow, interleaving, move and undo, folded history for a fresh sub conversation),
-`tests/test_fold_app.py` (the application with a fake pi: return, recovery after a stop, retry, release, undo).
-
-Not done yet: the structure judgment (grouping under Goals, parents, merge proposals); returning a branch to its state before a
-given message; documents and behaviour guidance; research items. The evaluation of section 8 is next.
-
+Not done yet: the evaluation of 7b; importing earlier history (the first version's research replays and ctm2's memory) into
+the tree; documents and behaviour guidance; returning a node to its state before a given message.

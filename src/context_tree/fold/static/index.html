@@ -51,17 +51,26 @@
   dialog input { width:100%; background:#121418; color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:5px; }
   .pick { max-height:340px; overflow:auto; margin:8px 0; } .pick div { padding:4px; cursor:pointer; border-radius:4px; } .pick div:hover { background:#24324a; }
   #chip { font-size:12px; color:var(--dim); }
+  .heat { width:28px; height:4px; background:#2a2e36; border-radius:2px; flex:none; position:relative; transform:translateY(-3px); }
+  .heat i { position:absolute; left:0; top:0; bottom:0; background:#c98a3b; border-radius:2px; }
+  .cn { margin:2px 0 2px 0; } .cn > .ch { padding:3px 6px; border-radius:4px; cursor:pointer; font-size:12.5px; white-space:pre-wrap; word-break:break-word; }
+  .cn > .ck { margin-left:14px; border-left:1px dashed #333944; padding-left:6px; }
+  .lv-words, .lv-full, .lv-own, .lv-focus, .lv-unfolded { background:rgba(76,141,255,.18); } .lv-hold { background:rgba(224,168,76,.16); outline:1px solid rgba(224,168,76,.5); }
+  .lv-short, .lv-folded, .lv-recent { background:rgba(76,141,255,.09); } .lv-line, .lv-path { background:rgba(76,141,255,.04); }
+  .lv-counted { opacity:.75; } .lv-none { opacity:.5; }
+  .lb { font-size:11px; color:#9fb3d6; margin-right:6px; }
+  .fold3 div { margin:2px 0; } .fold3 .k { color:#aab4c4; font-size:12px; }
 </style>
 </head>
 <body>
 <div id="left">
-  <div id="treebox"><div class="head"><b>Works</b><button id="new">New</button></div><div class="scroll" id="tree"></div></div>
-  <div id="sessbox"><div class="head"><b id="stitle">Session</b><span class="seg"><button id="m-has" class="on" title="What the work's sub conversation has: everything in all its inputs and its own replies">What the agent has</button><button id="m-last" title="Only the last input sent">Last input</button></span></div>
-    <div class="scroll" id="sess"><div class="meta">Select a work to see its session and how it was folded into the agent's context.</div></div></div>
+  <div id="treebox"><div class="head"><b>Work</b><button id="new">New</button></div><div class="scroll" id="tree"></div></div>
+  <div id="sessbox"><div class="head"><b id="stitle">Memory as the agent got it</b><span class="seg"><button id="m-has" class="on" title="What the executor has from all its inputs and its own replies">What the agent has</button><button id="m-last" title="Only the last input">Last input</button></span></div>
+    <div class="scroll" id="sess"><div class="meta">Select a node to see how the memory was cut for its agent.</div></div></div>
 </div>
 <div class="col"><div class="head"><b>Conversation with CTM</b><span id="chip"></span></div><div class="scroll" id="conv"></div>
   <div id="box"><textarea id="input" placeholder="Talk to CTM (Enter to send, Shift+Enter for a new line)"></textarea><button class="primary" id="send">Send</button></div></div>
-<div class="col"><div class="head"><b id="ptitle">Work</b></div><div class="scroll" id="page"><div class="meta">Select a work on the left.</div></div></div>
+<div class="col"><div class="head"><b id="ptitle">Node</b></div><div class="scroll" id="page"><div class="meta">Select a node on the left.</div></div></div>
 <script>
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
@@ -71,23 +80,28 @@ async function api(path, body) {
   return r.json();
 }
 async function op(name, args) { const r = await api('/api/op', Object.assign({op: name}, args || {})); if (r.error) alert('Not done: ' + r.error); return r; }
-let tree = {branches: []}, selection = null, viewing = null;
-const title = (id) => (tree.branches.find((b) => b.id === id) || {}).title || id;
-const dotClass = (b) => b.working ? 'working' : b.waiting ? 'waiting' : b.status === 'reported done' ? 'reported' : b.status === 'done' ? 'done' : '';
+let tree = {nodes: []}, selection = null, viewing = null;
+const title = (id) => (tree.nodes.find((b) => b.id === id) || {}).title || id;
+const dotClass = (b) => b.working ? 'working' : b.waiting ? 'waiting' : b.status === 'reported done' ? 'reported' : b.status === 'finished' ? 'done' : '';
+const collapsed = new Set();                       // tree nodes the user closed
 
 async function loadTree() {
   tree = await api('/api/tree');
   const kids = {};
-  for (const b of tree.branches) (kids[b.parent || ''] = kids[b.parent || ''] || []).push(b);
+  for (const b of tree.nodes) (kids[b.parent || ''] = kids[b.parent || ''] || []).push(b);
   for (const k in kids) kids[k].sort((a, b) => (b.last || 0) - (a.last || 0));
+  const heats = tree.nodes.map((b) => b.heat), lo = Math.min(...heats, 0), hi = Math.max(...heats, 1);
   const rows = [];
   const walk = (p, d) => (kids[p] || []).forEach((b) => {
+    const has = (kids[b.id] || []).length, shut = collapsed.has(b.id);
     rows.push(`<div class="ti${b.id === viewing ? ' sel' : ''}${b.id === tree.current ? ' cur' : ''}" style="padding-left:${4 + d * 14}px" data-id="${b.id}">
-      <span class="dot ${dotClass(b)}"></span><span class="t">${esc(b.title)}</span><span class="meta">${esc(b.status)}</span></div>`);
-    walk(b.id, d + 1);
+      <span class="meta" data-tog="${b.id}" style="width:10px">${has ? (shut ? '▸' : '▾') : ''}</span><span class="dot ${dotClass(b)}"></span>
+      <span class="heat" title="activation ${b.heat}"><i style="width:${Math.round(28 * (b.heat - lo) / ((hi - lo) || 1))}px"></i></span>
+      <span class="t">${esc(b.title)}</span><span class="meta">${b.parts} · ${esc(b.status)}${b.folding ? ' · folding…' : ''}</span></div>`);
+    if (!shut) walk(b.id, d + 1);
   });
   walk('', 0);
-  $('#tree').innerHTML = rows.join('') || '<div class="meta">No works yet. Just say what you want done.</div>';
+  $('#tree').innerHTML = rows.join('') || '<div class="meta">Nothing yet. Just say what you want done.</div>';
   $('#chip').innerHTML = selection ? `next message goes to "${esc(title(selection))}" <button class="link" id="unsel">clear</button>` : 'CTM decides where each message goes';
 }
 async function loadConv() {
@@ -95,8 +109,8 @@ async function loadConv() {
   const c = $('#conv'), atBottom = c.scrollHeight - c.scrollTop - c.clientHeight < 80;
   c.innerHTML = entries.map((e) => {
     if (e.kind === 'user') {
-      const went = (e.went || []).map((w) => `<span class="tag">${w.part ? '"' + esc(w.part.slice(0, 40)) + '" → ' : '→ '}${w.branch ? esc(w.title || w.branch) : 'CTM'}</span>`
-        + `<button class="link" data-move="${e.id}" data-part="${esc(w.part || '')}" data-from="${w.branch || ''}">Move…</button>`).join(' ');
+      const went = (e.went || []).map((w) => `<span class="tag">${w.part ? '"' + esc(w.part.slice(0, 40)) + '" → ' : '→ '}${w.node ? esc(w.title || w.node) : 'CTM'}</span>`
+        + `<button class="link" data-move="${e.id}" data-part="${esc(w.part || '')}">Move…</button>`).join(' ');
       return `<div class="it user">${esc(e.text)}<div class="meta">${fmt(e.at)} ${went}</div></div>`;
     }
     if (e.kind === 'note') {
@@ -105,131 +119,120 @@ async function loadConv() {
       return `<div class="it note${e.open ? ' open' : ''}">${esc(e.text)}${acts ? '<div style="margin-top:4px">' + acts + '</div>' : ''}</div>`;
     }
     const cls = e.route ? 'route' : e.ask ? 'ask' : e.relay ? 'relay' : '';
-    const head = e.relay ? `<div class="meta">${esc(title(e.branch))}${e.fold_kind ? ' · ' + esc(e.fold_kind) : ''}</div>` : '';
-    return `<div class="it ${cls}">${head}${esc(e.text)}</div>`;
+    const head = e.relay ? `<div class="meta">${esc(title(e.node))}${e.fold_kind ? ' · ' + esc(e.fold_kind) : ''}</div>` : '';
+    const prop = e.proposal && e.proposal.merge ? ` <button data-merge="${e.proposal.merge.join(',')}">Merge them</button>` : '';
+    return `<div class="it ${cls}">${head}${esc(e.text)}${prop}</div>`;
   }).join('');
   if (atBottom) c.scrollTop = c.scrollHeight;
 }
-const opened = new Set();                          // folded replies the user opened stay open when the page is redrawn
+const opened = new Set();
 document.addEventListener('toggle', (e) => { const k = e.target.dataset && e.target.dataset.key; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
-async function openWork(id) {
-  if (viewing !== id) opened.clear();
+function foldHtml(f) {
+  if (!f) return '<div class="meta">Not folded yet (it is folded once it is read folded).</div>';
+  const hn = (f.holds_now || []).map((h) => `<div>• ${esc(h.text || h)}${(h.from || []).length ? ' <span class="meta">' + esc(h.from.join(', ')) + '</span>' : ''}</div>`).join('');
+  const ct = (f.contents || []).map((c) => `<div>– <a data-open="${esc(c.child)}" class="meta">${esc(c.child)}</a> ${esc(c.line)}</div>`).join('');
+  return `<div class="fold3"><div><span class="k">Is:</span> ${esc(f.identity || '')}</div>${(f.cues || []).length ? `<div><span class="k">Cues:</span> ${esc(f.cues.join(', '))}</div>` : ''}
+    ${hn ? `<div class="k">What holds now</div>${hn}` : ''}${(f.open || []).length ? `<div><span class="k">Open:</span> ${esc(f.open.join('; '))}</div>` : ''}
+    ${ct ? `<div class="k">Contents</div>${ct}` : ''}<div class="meta">state: ${esc(f.state || '')}</div></div>`;
+}
+async function openNode(id, used) {
+  if (viewing !== id) { opened.clear(); if (used) op('open', {id}); }
   const top = viewing === id ? $('#page').scrollTop : 0;
-  viewing = id; const p = await api('/api/branch/' + id);
+  viewing = id; const p = await api('/api/node/' + id);
   if (p.error) { $('#page').innerHTML = `<div class="meta">${esc(p.error)}</div>`; return; }
-  const b = p.branch;
-  $('#ptitle').textContent = b.title;
-  const rules = p.rules.map((r) => `<div class="li">${r.polarity && r.polarity !== 'in force' ? '<span class="tag">' + esc(r.polarity) + '</span>' : ''}<span class="tag">${esc(r.type)}, ${esc(r.scope === 'branch' ? 'this work' : r.scope)}</span>${esc(r.text)}
-     <button class="link" data-undo="${r.fact}">Undo</button></div>`).join('') || '<div class="meta">None</div>';
-  const hist = p.history.map((h) => {
-    const who = {user: 'you', ctm: 'CTM', return: 'sub conversation', note: 'note'}[h.kind] || h.kind;
-    if (h.kind === 'return' && h.fold) {
-      const f = h.fold;
-      return `<div class="li"><span class="tag">${who}</span>${esc(f.done || '')}${f.changed ? '\nchanged: ' + esc(f.changed) : ''}${(f.open || []).length ? '\nopen: ' + esc(f.open.join('; ')) : ''}
-        <details data-key="r${h.id}"><summary>the full reply (#${h.id})</summary>${esc(h.text)}</details></div>`;
-    }
-    return `<div class="li"><span class="tag">${who}</span>${esc((h.parts || []).length ? h.parts.join('\n') : h.text)}<div class="meta">#${h.id} ${fmt(h.at)}</div></div>`;
-  }).join('') || '<div class="meta">Nothing yet</div>';
+  const n = p.node;
+  $('#ptitle').textContent = n.title;
+  const holds = p.holds.map((h) => `<div class="li">${h.polarity && h.polarity !== 'in force' ? '<span class="tag">' + esc(h.polarity) + '</span>' : ''}<span class="tag">${esc(h.type)}, ${esc(h.scope === 'node' ? (h.node === id ? 'here' : 'from ' + title(h.node)) : h.scope === 'root' ? 'everywhere' : h.scope)}</span>${esc(h.text)}
+     <button class="link" data-undo="${h.fact}">Undo</button></div>`).join('') || '<div class="meta">None</div>';
   const subs = p.subs.map((s) => `<div class="li"><span class="tag">${esc(s.state)}</span>${esc(s.id)}${s.readonly ? ' (read-only)' : ''}
-     ${s.command ? `<details data-key="s${s.id}"><summary>continue it in pi directly</summary><pre class="cmd">${esc(s.command)}</pre><button data-release="${s.id}">Release it (CTM lets go)</button></details>` : ''}</div>`).join('') || '<div class="meta">None yet</div>';
-  const changes = p.changes.map((c) => `<div class="li${c.current ? '' : ' old'}"><span class="tag">${esc(c.source)}</span>${esc(c.what)}<div class="meta">${fmt(c.at)}
-     ${c.undo && c.current ? `<button class="link" data-undo="${c.fact}">Undo</button>` : ''}</div></div>`).join('');
+     ${s.command ? `<details data-key="s${s.id}"><summary>continue it in pi directly</summary><pre class="cmd">${esc(s.command)}</pre><button data-release="${s.id}">Release it (CTM lets go)</button></details>` : ''}</div>`).join('') || '<div class="meta">None here</div>';
+  const changes = p.changes.map((c) => `<div class="li${c.current ? '' : ' old'}"><span class="tag">${esc(c.source)}</span>${c.batch ? '<span class="tag">with others</span>' : ''}${esc(c.what)}<div class="meta">${fmt(c.at)}
+     ${c.current ? `<button class="link" data-undo="${c.fact}">Undo</button>` : ''}</div></div>`).join('');
   $('#page').innerHTML = `<div class="meta">${p.path.map((x) => `<a data-open="${x.id}">${esc(x.title)}</a>`).join(' › ')}</div>
-    <h3>${esc(b.title)}</h3><div>${esc(b.purpose || '')}</div>
-    <div class="meta">${esc(b.status)} · ${esc(b.working_dir || 'no working directory')} · ${esc(id)}</div>
+    <h3>${esc(n.title)}</h3><div>${esc(n.purpose || '')}</div>
+    <div class="meta">${esc(n.status)} · ${esc(n.working_dir || 'working directory from above')} · ${esc(id)}${p.stale ? ' · fold out of date' : ''}${p.folding ? ' · folding…' : ''}</div>
     <div style="margin:6px 0;display:flex;gap:6px;flex-wrap:wrap"><button class="primary" data-sendhere>Send here</button><button data-rename>Rename…</button>
-      <button data-status>Status…</button><button data-parent>Move under…</button>${b.status === 'working' ? '<button data-stop>Stop</button>' : ''}</div>
-    <h4>Rules in force here</h4>${rules}${p.kept ? `<h4>Your words that still hold (always given in full)</h4><div class="li">${esc(p.kept)}</div>` : ''}<h4>Sub conversations</h4>${subs}
-    <h4>How this work was organized</h4>${changes}`;
+      <button data-status>Status…</button><button data-parent>Move under…</button><button data-mergeinto>Merge into…</button><button data-ungroup>Dissolve</button>
+      ${n.status === 'working' ? '<button data-stop>Stop</button>' : ''}</div>
+    <h4>Folded form</h4>${foldHtml(p.fold)}
+    <h4>What holds here</h4>${holds}<h4>Sub conversations</h4>${subs}
+    <h4>How this node was organized</h4>${changes}`;
   for (const d of $('#page').querySelectorAll('details[data-key]')) if (opened.has(d.dataset.key)) d.open = true;
   $('#page').scrollTop = top;
   loadTree();
 }
-// ---- the session of the selected work, with its fold structure ------------------------------------------------------------
+// ---- the memory as the agent got it: the cut through the tree ------------------------------------------------------------
 let smode = 'has', sdata = null;
-const bandState = new Map(), openedS = new Set();       // what the user opened or closed stays so when the session is redrawn
-const LV = {full: ['in full', 'full'], words: ['your words this time', 'words'], 'own reply': ['its own reply', 'own'], kept: ['still holds: always in full', 'kept'],
-            shortened: ['your words, shortened', 'shortened'], folded: ['folded: the summary', 'folded'], line: ['one line', 'line'], counted: ['counted only', 'counted'],
-            nearby: ['as a nearby work', 'nearby'], recent: ['in the recent conversation', 'recent']};
-const TIER = (lv) => !lv ? 'none' : ['full', 'words', 'own reply', 'kept'].includes(lv) ? 'full' : ['folded', 'shortened', 'nearby', 'recent'].includes(lv) ? 'folded' : lv === 'line' ? 'line' : 'counted';
-const TIERNAME = {full: 'In full', folded: 'Folded (summaries; open any for the full text)', line: 'One line each', counted: 'Counted only (named as a range)', none: 'Not in the agent\'s context'};
-const RANKT = {full: 4, folded: 3, line: 2, counted: 1, none: 0};
-async function loadSession(id) {
-  if (!id) return;
-  sdata = await api('/api/session/' + id);
-  renderSession();
+const openS = new Set(), kidsCache = new Map();
+const LV = {words: 'your words this time', full: 'in full', 'own reply': 'its own reply', hold: 'holds: always in full', focus: 'this work, unfolded',
+            unfolded: 'unfolded', short: 'short form', folded: 'folded form', recent: 'in the recent conversation', path: 'on the path (identity)',
+            line: 'one line', counted: 'counted only'};
+const CLS = (lv) => !lv ? 'none' : ({'own reply': 'own'})[lv] || lv;
+async function loadSession(id) { if (!id) return; sdata = await api('/api/session/' + id); kidsCache.clear(); renderSession(); }
+async function kids(id) { if (!kidsCache.has(id)) kidsCache.set(id, (await api('/api/children/' + id)).children || []); return kidsCache.get(id); }
+async function cutNode(id, title_, depth) {
+  const key = smode === 'has' ? sdata.has : sdata.last;
+  const lv = key[id];
+  const open = openS.has(id) || (depth === 0) || ['focus', 'unfolded'].includes(lv);
+  let html = `<div class="cn"><div class="ch lv-${CLS(lv)}" data-cn="${id}"><span class="lb">${open ? '▾' : '▸'} ${esc(id)} · ${lv ? esc(LV[lv] || lv) : 'not given'}</span>${esc(title_ || '')}</div>`;
+  if (open) {
+    const ks = await kids(id);
+    const inner = [];
+    for (const c of ks) {
+      if (c.type === 'node') inner.push(await cutNode(c.id, c.title + (c.identity ? ' — ' + c.identity : ''), depth + 1));
+      else {
+        const l = key[c.id];
+        const body = c.kind === 'return' && c.short ? c.short : c.text;
+        inner.push(`<div class="ch lv-${CLS(l)}"><span class="lb">${esc(c.id)} ${({user: 'you', ctm: 'CTM', return: 'agent', note: 'note'})[c.kind] || c.kind} · ${l ? esc(LV[l] || l) : 'not given'}</span>${esc((body || '').slice(0, 600))}${(body || '').length > 600 ? '…' : ''}
+          ${c.kind === 'return' ? `<button class="link" data-input="${c.id}">full reply</button>` : ''}</div>`);
+      }
+    }
+    html += `<div class="ck">${inner.join('') || '<div class="meta">empty</div>'}</div>`;
+  }
+  return html + '</div>';
 }
-function renderSession() {
+async function renderSession() {
   const d = sdata; if (!d) return;
   if (d.error) { $('#sess').innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
-  $('#stitle').textContent = 'Session: ' + d.branch.title;
-  const key = smode === 'has' ? 'has' : 'last';
+  $('#stitle').textContent = 'Memory as the agent got it: ' + d.node.title;
   const s = d.sent;
-  let head = '<div class="struct">';
-  if (!s) head += '<div class="meta">Nothing has been sent to an agent for this work yet.</div>';
-  else {
-    const secs = (s.sections || []), max = Math.max(1, ...secs.map((x) => x.chars));
-    const r = s.rules || {};
-    const lv = smode === 'has' ? s.has_levels : s.levels;
-    head += `<div><b>${esc(s.sub)}</b> (${esc(s.sub_state || '')}) · ${s.inputs} input${s.inputs === 1 ? '' : 's'} · last: ${s.new ? 'a new sub conversation' : 'continued'} ${fmt(s.at)} · ${s.chars.toLocaleString()} characters
-        <button class="link" data-input="${s.entry}">view the last input</button>${s.first ? `<button class="link" data-input="${s.first.entry}">view its first input</button>` : ''}</div>`;
-    if (s.first) head += `<div class="meta">The agent continues its session: it holds its first input (${s.first.chars.toLocaleString()} characters) and everything since; pi may have compacted it, which CTM cannot see.</div>`;
-    head += '<div style="margin-top:4px">' + secs.map((x) => `<div><span class="bar" style="width:${Math.max(2, 160 * x.chars / max)}px"></span>${esc(x.name)} <span class="meta">${x.chars.toLocaleString()}</span></div>`).join('') + '</div>';
-    if (r.own !== undefined) head += `<div class="meta" style="margin-top:4px">Rules given: ${r.own} of this work · ${(r['above'] || [0, 0])[0]} of ${(r['above'] || [0, 0])[1]} from works above · ${(r['global and object'] || [0, 0])[0]} of ${(r['global and object'] || [0, 0])[1]} global and object (${esc(r['chosen by'] || '')})</div>`;
-    head += `<div class="meta">${smode === 'has' ? 'What the agent has' : 'In the last input'}: ` + Object.entries(lv || {}).map(([k, n]) => `${esc((LV[k] || [k])[0])} ${n}`).join(' · ') + '</div>';
-  }
-  head += '</div>';
-  // episodes: the user's words, inputs, CTM's words and the return that closes them
-  const eps = []; let cur = [];
-  for (const e of d.entries) { cur.push(e); if (e.kind === 'return') { eps.push(cur); cur = []; } }
-  if (cur.length) eps.push(cur);
-  const tierOf = (ep) => {                         // an episode is as folded as its return (or, still open, as its first words)
-    const r = ep.find((e) => e.kind === 'return') || ep.find((e) => e.kind !== 'dispatch');
-    const lv = r ? r[key] : null;
-    return lv === 'kept' ? 'full' : TIER(lv);
-  };
-  const bands = [];
-  for (const ep of eps) { const t = tierOf(ep); if (bands.length && bands[bands.length - 1].t === t) bands[bands.length - 1].eps.push(ep); else bands.push({t, eps: [ep]}); }
-  const entry = (e) => {
-    if (e.kind === 'dispatch') return `<div class="en disp">→ input to ${esc(e.sub)} (${e.auto ? 'automatic' : e.new ? 'new' : 'continued'}${e.readonly ? ', read-only' : ''}) · ${e.chars.toLocaleString()} characters · ${fmt(e.at)} <button class="link" data-input="${e.id}">view</button></div>`;
-    const lv = e[key], cls = lv ? (LV[lv] || [lv, lv])[1] : 'none';
-    const lab = `<span class="lb">#${e.id} ${({user: 'you', ctm: 'CTM', return: 'agent', note: 'note'})[e.kind] || e.kind} · ${lv ? esc((LV[lv] || [lv])[0]) : 'not given'}${e.kept && lv !== 'kept' ? ' · still holds' : ''}</span>`;
-    let body = esc((e.parts || []).length ? e.parts.join('\n') : e.text || '');
-    if (e.kind === 'return' && e.fold) {
-      const f = e.fold;
-      body = `${esc(f.done || '')}${f.changed ? '\nchanged: ' + esc(Array.isArray(f.changed) ? f.changed.join(', ') : f.changed) : ''}${(f.open || []).length ? '\nopen: ' + esc(f.open.join('; ')) : ''}${(f.lasting || []).length ? '\nmarked as still holding: ' + esc(f.lasting.map((x) => '#' + x.entry).join(', ')) : ''}`
-        + `<details data-k="r${e.id}"${openedS.has('r' + e.id) ? ' open' : ''}><summary>the full reply</summary>${esc(e.text)}</details>`;
-    }
-    return `<div class="en lv-${cls}">${lab}${body}</div>`;
-  };
-  const html = bands.map((b) => {
-    const n = b.eps.length, first = b.eps[0][0].id, last = b.eps[n - 1][b.eps[n - 1].length - 1].id;
-    const bk = `${b.t}:${first}`, closed = (bandState.has(bk) ? !bandState.get(bk) : ['line', 'counted'].includes(b.t)) ? ' closed' : '';
-    return `<div class="band ${b.t}${closed}" data-band="${bk}"><div class="bh">▸ <b>${TIERNAME[b.t]}</b> <span class="meta">${n} episode${n === 1 ? '' : 's'} · #${first}–#${last}</span></div>
-      <div class="bb">${b.eps.map((ep) => `<div class="ep">${ep.map(entry).join('')}</div>`).join('')}</div></div>`;
-  }).join('');
+  if (!s) { $('#sess').innerHTML = '<div class="meta">Nothing has been sent to an agent for this node yet.</div>'; return; }
+  const secs = s.sections || [], max = Math.max(1, ...secs.map((x) => x.chars)), h = s.holds || {};
+  const lv = smode === 'has' ? s.has_levels : s.levels;
+  let head = `<div class="struct"><div><b>${esc(s.sub)}</b> (${esc(s.sub_state || '')}) · ${s.inputs} input${s.inputs === 1 ? '' : 's'} · last: ${s.new ? 'a new sub conversation' : 'continued'} ${fmt(s.at)} · ${s.chars.toLocaleString()} characters
+      <button class="link" data-input="${s.entry}">view the last input</button>${s.first ? `<button class="link" data-input="${s.first.entry}">view its first input</button>` : ''}</div>`;
+  if (s.first) head += `<div class="meta">The agent continues its session: it holds its first input (${s.first.chars.toLocaleString()} characters) and everything since; pi may have compacted it, which CTM cannot see.</div>`;
+  head += '<div style="margin-top:4px">' + secs.map((x) => `<div><span class="bar" style="width:${Math.max(2, 160 * x.chars / max)}px"></span>${esc(x.name)} <span class="meta">${x.chars.toLocaleString()}</span></div>`).join('') + '</div>';
+  if (h['on the path'] !== undefined) head += `<div class="meta" style="margin-top:4px">Holds given: ${h['on the path']} on the path and everywhere · ${(h.objects || [0, 0])[0]} of ${(h.objects || [0, 0])[1]} object holds (${esc(h['chosen by'] || '')})</div>`;
+  head += `<div class="meta">${smode === 'has' ? 'What the agent has' : 'In the last input'}: ` + Object.entries(lv || {}).map(([k, n]) => `${esc(LV[k] || k)} ${n}`).join(' · ') + '</div></div>';
+  const tree_ = await cutNode(d.node.id, d.node.title, 0);
+  const els = (d.elsewhere || []).filter((x) => (smode === 'has' ? x.has : x.last));
+  const elsewhere = els.length ? `<h4>From elsewhere</h4>` + els.map((x) => { const l = smode === 'has' ? x.has : x.last;
+    return `<div class="ch lv-${CLS(l)}" ${x.id.startsWith('N') ? `data-open="${x.id}"` : ''}><span class="lb">${esc(x.id)} · ${esc(LV[l] || l)}</span>${esc(x.title || '')}</div>`; }).join('') : '';
   const top = $('#sess').scrollTop;
-  $('#sess').innerHTML = head + (d.more ? `<div class="meta">${(d.total - d.entries.length).toLocaleString()} earlier entries are not loaded.</div>` : '') + (html || '<div class="meta">No entries yet.</div>');
+  $('#sess').innerHTML = head + tree_ + elsewhere;
   $('#sess').scrollTop = top;
 }
 $('#sess').addEventListener('click', async (e) => {
-  const h = e.target.closest('.bh'); if (h) { const b = h.parentElement; b.classList.toggle('closed'); bandState.set(b.dataset.band, !b.classList.contains('closed')); return; }
-  const b = e.target.closest('[data-input]'); if (!b) return;
-  const x = await api('/api/entry/' + b.dataset.input);
-  const d = document.createElement('dialog'); d.style.width = '900px';
-  d.innerHTML = `<b>The input sent (#${x.id})</b> <button data-close>Close</button><pre style="white-space:pre-wrap;max-height:75vh;overflow:auto">${esc(x.text || x.error)}</pre>`;
-  document.body.appendChild(d); d.querySelector('[data-close]').onclick = () => { d.close(); d.remove(); }; d.showModal();
+  const o = e.target.closest('[data-open]'); if (o) { openNode(o.dataset.open, true); loadSession(o.dataset.open); return; }
+  const b = e.target.closest('[data-input]');
+  if (b) {
+    const x = await api('/api/entry/' + b.dataset.input);
+    const d = document.createElement('dialog'); d.style.width = '900px';
+    d.innerHTML = `<b>#${x.id}</b> <button data-close>Close</button><pre style="white-space:pre-wrap;max-height:75vh;overflow:auto">${esc(x.text || x.error)}</pre>`;
+    document.body.appendChild(d); d.querySelector('[data-close]').onclick = () => { d.close(); d.remove(); }; d.showModal(); return;
+  }
+  const c = e.target.closest('[data-cn]'); if (c) { const id = c.dataset.cn; openS.has(id) ? openS.delete(id) : openS.add(id); renderSession(); }
 });
-$('#sess').addEventListener('toggle', (e) => { const k = e.target.dataset && e.target.dataset.k; if (k) e.target.open ? openedS.add(k) : openedS.delete(k); }, true);
 $('#m-has').onclick = () => { smode = 'has'; $('#m-has').classList.add('on'); $('#m-last').classList.remove('on'); renderSession(); };
 $('#m-last').onclick = () => { smode = 'last'; $('#m-last').classList.add('on'); $('#m-has').classList.remove('on'); renderSession(); };
 
-function pick(heading) {
+function pick(heading, allowNone = true) {
   return new Promise((resolve) => {
     const d = document.createElement('dialog');
-    d.innerHTML = `<b>${esc(heading)}</b><input placeholder="filter"><div class="pick"></div><button data-none>CTM itself (no work)</button> <button data-cancel>Cancel</button>`;
+    d.innerHTML = `<b>${esc(heading)}</b><input placeholder="filter"><div class="pick"></div>${allowNone ? '<button data-none>The top / CTM itself</button> ' : ''}<button data-cancel>Cancel</button>`;
     document.body.appendChild(d);
-    const draw = (q) => { $('.pick', d).innerHTML = tree.branches.filter((b) => !q || (b.title + b.id).toLowerCase().includes(q.toLowerCase()))
+    const draw = (q) => { $('.pick', d).innerHTML = tree.nodes.filter((b) => !q || (b.title + b.id).toLowerCase().includes(q.toLowerCase()))
       .map((b) => `<div data-id="${b.id}">${esc(b.title)} <span class="meta">${b.id}</span></div>`).join(''); };
     draw(''); $('input', d).oninput = (e) => draw(e.target.value);
     const done = (v) => { d.close(); d.remove(); resolve(v); };
@@ -246,13 +249,17 @@ async function send() {
 }
 $('#send').onclick = send;
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-$('#tree').onclick = (e) => { const t = e.target.closest('[data-id]'); if (t) { openWork(t.dataset.id); loadSession(t.dataset.id); } };
+$('#tree').onclick = (e) => {
+  const g = e.target.closest('[data-tog]'); if (g && g.textContent.trim()) { const id = g.dataset.tog; collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id); return loadTree(); }
+  const t = e.target.closest('[data-id]'); if (t) { openNode(t.dataset.id, true); loadSession(t.dataset.id); }
+};
 $('#chip').onclick = (e) => { if (e.target.id === 'unsel') { selection = null; loadTree(); } };
-$('#new').onclick = async () => { const t = prompt('Title of the new work'); if (!t) return; const r = await op('branch', {title: t}); if (r.id) openWork(r.id); };
+$('#new').onclick = async () => { const t = prompt('Title of the new node'); if (!t) return; const r = await op('node', {title: t, parent: viewing}); if (r.id) openNode(r.id); };
 $('#conv').onclick = async (e) => {
   const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
-  if (d.move) { const to = await pick('Which work this message really belongs to (its sub conversation receives it)'); if (to === undefined) return;
-    await op('move', {entry: +d.move, part: d.part || null, branch: to || null}); }
+  if (d.move) { const to = await pick('Where this message really belongs (that node\'s agent receives it)'); if (to === undefined) return;
+    await op('move', {entry: +d.move, part: d.part || null, node: to || null}); }
+  else if (d.merge) { const [a, b] = d.merge.split(','); if (confirm(`Merge ${b} into ${a}?`)) await op('merge', {keep: a, gone: b}); }
   else if (d.resume) await op('resume', {sub: d.resume});
   else if (d.leave) await op('leave', {sub: d.leave});
   else if (d.retry) await op('retry', {entry: +d.retry});
@@ -260,19 +267,21 @@ $('#conv').onclick = async (e) => {
 };
 $('#page').onclick = async (e) => {
   const t = e.target.closest('button, a'); if (!t || !viewing) return; const d = t.dataset;
-  if (d.open) { loadSession(d.open); return openWork(d.open); }
+  if (d.open) { loadSession(d.open); return openNode(d.open, true); }
   if (t.hasAttribute('data-sendhere')) { selection = viewing; return loadTree(); }
-  if (t.hasAttribute('data-rename')) { const v = prompt('New title', $('#ptitle').textContent); if (v) await op('branch', {id: viewing, title: v}); }
-  if (t.hasAttribute('data-status')) { const v = prompt('Status: open, working, waiting, reported done, done, paused, stopped, abandoned'); if (v) await op('branch', {id: viewing, status: v}); }
-  if (t.hasAttribute('data-parent')) { const v = await pick('Move this work under'); if (v !== undefined) await op('branch', {id: viewing, parent: v || null}); }
-  if (t.hasAttribute('data-stop')) await op('stop', {branch: viewing});
+  if (t.hasAttribute('data-rename')) { const v = prompt('New title', $('#ptitle').textContent); if (v) await op('node', {id: viewing, title: v}); }
+  if (t.hasAttribute('data-status')) { const v = prompt('Status: open, working, waiting, reported done, finished, paused, stopped, abandoned'); if (v) await op('node', {id: viewing, status: v}); }
+  if (t.hasAttribute('data-parent')) { const v = await pick('Move this node under'); if (v !== undefined) await op('move_node', {id: viewing, parent: v || null}); }
+  if (t.hasAttribute('data-mergeinto')) { const v = await pick('Merge this node into', false); if (v) await op('merge', {keep: v, gone: viewing}); }
+  if (t.hasAttribute('data-ungroup') && confirm('Dissolve this node? Its parts go to the node above (Undo brings it back).')) await op('ungroup', {id: viewing});
+  if (t.hasAttribute('data-stop')) await op('stop', {node: viewing});
   if (d.undo) await op('undo', {fact: +d.undo});
   if (d.release) { const r = await op('release', {sub: d.release, reason: prompt('Why not through CTM this time? (optional)') || ''});
     if (r.command) { try { await navigator.clipboard.writeText(r.command); } catch (_) {} alert('Released. Run in a terminal (copied):\n' + r.command); } }
   refresh();
 };
 let pending = null;
-function refresh() { clearTimeout(pending); pending = setTimeout(() => { loadConv(); loadTree(); if (viewing) { openWork(viewing); loadSession(viewing); } }, 150); }
+function refresh() { clearTimeout(pending); pending = setTimeout(() => { loadConv(); loadTree(); if (viewing) { openNode(viewing); loadSession(viewing); } }, 150); }
 new EventSource('/api/events').onmessage = (m) => { const ev = JSON.parse(m.data); if (ev.type === 'error') console.warn(ev.text); refresh(); };
 refresh();
 </script>

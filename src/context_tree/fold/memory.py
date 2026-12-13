@@ -1,14 +1,18 @@
-"""The record and the index over it (docs/fold-design.md, sections 3 and 6).
+"""The record and the index over it (docs/fold-design.md, section 3).
 
-Both tables are append-only. Entries are what was said and returned, never changed. Facts are the index - branches, assignments
-of entries to branches, pinned rules, folds of returns, sub conversations - each with time and source, and optionally the fact it
-replaces. A newer version replaces an older one for good; a `retract` undoes a fact. A fact is current when every fact that
-replaces it (up to the time asked) has been undone: undoing a replacement makes the replaced fact current again, and undoing an
-undo restores what it undid. Any earlier state of the index can be read.
+Entries are what was said, sent and returned, never changed. Facts are the index - nodes of the tree (untyped, any depth), where
+each entry is placed, folds, holds, sub conversations - each with time and source, optionally the fact it replaces, and optionally
+a batch (facts made together, undone together). A newer version replaces an older one for good; a `retract` undoes a fact. A fact
+is current when every fact that replaces it (up to the time asked) has been undone: undoing a replacement makes the replaced fact
+current again, and undoing an undo restores what it undid. Any earlier state of the index can be read.
+
+Uses (what was used, when, counted in the user's messages) are kept in their own append-only table: they are frequent, are never
+undone, and only feed activation (3.4).
 """
 import json
 import sqlite3
 import time
+import uuid
 
 SCHEMA = """
 create table if not exists entries (id integer primary key, at real not null, kind text not null, text text not null, meta text not null);
@@ -16,9 +20,17 @@ create table if not exists facts (id integer primary key, at real not null, sour
                                   subject text not null, data text not null, replaces integer);
 create index if not exists facts_kind on facts(kind, subject);
 create index if not exists facts_replaces on facts(replaces);
+create table if not exists uses (id integer primary key, t integer not null, at real not null, subject text not null, how text not null, why text);
+create index if not exists uses_subject on uses(subject);
 """
 ENTRY_KINDS = ('user', 'ctm', 'dispatch', 'return', 'note')
-PREFIX = {'branch': 'B', 'rule': 'R', 'sub': 'S'}
+PREFIX = {'node': 'N', 'hold': 'H', 'sub': 'S'}
+NODE_FIELDS = {'title': '', 'purpose': '', 'parent': None, 'status': 'open', 'working_dir': '', 'builds_on': []}
+
+
+def esub(eid):
+    """The subject an entry has in folds and uses."""
+    return f'#{int(eid)}'
 
 
 class Memory:
@@ -26,16 +38,21 @@ class Memory:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)
         self._live = None                            # the set of current fact ids for the present time
-        self._cache = {}                             # present-time reads (current facts per kind, the branch index); cleared by any new fact
+        self._cache = {}                             # present-time reads; cleared by any new fact, entry or use
 
     def commit(self):
         self.db.commit()
+
+    def _changed(self):
+        self._live = None; self._cache = {}
 
     # ---- the record ---------------------------------------------------------------------------------------------------
     def add_entry(self, kind, text, *, at=None, **meta):
         assert kind in ENTRY_KINDS, kind
         cur = self.db.execute('insert into entries(at, kind, text, meta) values (?,?,?,?)',
                               (at if at is not None else time.time(), kind, text or '', json.dumps(meta, ensure_ascii=False)))
+        for k in ('index', 't_of', 'base'): self._cache.pop(k, None)
+        if kind == 'user': self._cache.pop('now_t', None)
         return cur.lastrowid
 
     @staticmethod
@@ -54,7 +71,11 @@ class Memory:
         if ids is not None:
             ids = [int(i) for i in ids]
             if not ids: return []
-            q += f" and id in ({','.join('?' * len(ids))})"; a += ids
+            out = []
+            for k in range(0, len(ids), 900):         # SQLite's limit on parameters
+                out += [self._entry(r) for r in self.db.execute(q + f" and id in ({','.join('?' * len(ids[k:k + 900]))})", a + ids[k:k + 900]).fetchall()]
+            out.sort(key=lambda e: e['id'], reverse=newest)
+            return out[:limit] if limit else out
         q += ' order by id desc' if newest else ' order by id'
         if limit: q += f' limit {int(limit)}'
         return [self._entry(r) for r in self.db.execute(q, a).fetchall()]
@@ -64,10 +85,15 @@ class Memory:
         n = self.db.execute('select count(distinct subject) from facts where kind=?', (kind,)).fetchone()[0]
         return f'{PREFIX[kind]}{n + 1}'
 
-    def add_fact(self, kind, subject, data, *, source, at=None, replaces=None):
+    @staticmethod
+    def new_batch():
+        return 'b' + uuid.uuid4().hex[:10]
+
+    def add_fact(self, kind, subject, data, *, source, at=None, replaces=None, batch=None):
+        if batch: data = dict(data, batch=batch)
         cur = self.db.execute('insert into facts(at, source, kind, subject, data, replaces) values (?,?,?,?,?,?)',
                               (at if at is not None else time.time(), source, kind, str(subject), json.dumps(data, ensure_ascii=False), replaces))
-        self._live = None; self._cache = {}
+        self._changed()
         return cur.lastrowid
 
     def _current_ids(self, at=None):
@@ -110,6 +136,13 @@ class Memory:
         return [f for f in out if where(f)] if where else out
 
     def one(self, kind, subject, *, at=None):
+        if at is None:
+            idx = self._cache.get(('one', kind))
+            if idx is None:
+                idx = {}
+                for f in self.current(kind): idx[f['subject']] = f
+                self._cache[('one', kind)] = idx
+            return idx.get(str(subject))
         fs = self.current(kind, subject=subject, at=at)
         return fs[-1] if fs else None
 
@@ -126,97 +159,199 @@ class Memory:
         """Undo an undo: the retraction is retracted, so what it undid is current again."""
         return self.retract(retract_id, source=source, at=at, why='undo restored')
 
-    # ---- branches -----------------------------------------------------------------------------------------------------
-    def branch(self, bid, *, at=None):
-        f = self.one('branch', bid, at=at)
-        return dict(f['data'], id=bid, fact=f['id'], source=f['source'], at=f['at']) if f else None
+    def batch_facts(self, batch):
+        return [self._fact(r) for r in self.db.execute(
+            "select id, at, source, kind, subject, data, replaces from facts where data like ? order by id", (f'%"batch": "{batch}"%',)).fetchall()]
 
-    def branches(self, *, at=None):
-        return {f['subject']: dict(f['data'], id=f['subject'], fact=f['id'], source=f['source'], at=f['at']) for f in self.current('branch', at=at)}
+    def undo_batch(self, batch, *, source, at=None, why=''):
+        """Undo every current fact made together (a grouping, a merge), newest first. Nodes the batch created go with it, with
+        what was done to them later (moved under a later group) and what was placed in them later."""
+        why = why or f'batch {batch} undone'
+        facts = self.batch_facts(batch)
+        created = {f['subject'] for f in facts if f['kind'] == 'node' and f['replaces'] is None}
+        later = [f for f in self.current('node') if f['subject'] in created] + \
+                [f for f in self.current('place') if f['data'].get('node') in created]
+        live = self._current_ids()
+        todo = {f['id']: f for f in facts if f['id'] in live and f['kind'] != 'retract'}
+        todo.update({f['id']: f for f in later})
+        done = []
+        for fid in sorted(todo, reverse=True):
+            if fid in self._current_ids():
+                done.append(self.retract(fid, source=source, at=at, why=why))
+        return done
 
-    def set_branch(self, bid, *, source, at=None, **changes):
-        """A new branch (bid None) or a change of some of its fields; the full state is kept in each fact."""
-        old = self.one('branch', bid) if bid else None
-        bid = bid or self.new_id('branch')
-        data = dict(old['data'] if old else {'title': '', 'purpose': '', 'parent': None, 'kind': 'task', 'status': 'open', 'working_dir': ''})
+    # ---- nodes ----------------------------------------------------------------------------------------------------------
+    def node(self, nid, *, at=None):
+        if not nid: return None
+        f = self.one('node', nid, at=at)
+        return dict(f['data'], id=f['subject'], fact=f['id'], source=f['source'], at=f['at']) if f else None
+
+    def nodes(self, *, at=None):
+        return {f['subject']: dict(f['data'], id=f['subject'], fact=f['id'], source=f['source'], at=f['at']) for f in self.current('node', at=at)}
+
+    def set_node(self, nid, *, source, at=None, batch=None, **changes):
+        """A new node (nid None) or a change of some of its fields; the full state is kept in each fact."""
+        old = self.one('node', nid) if nid else None
+        nid = nid or self.new_id('node')
+        data = dict(NODE_FIELDS, **({k: v for k, v in old['data'].items() if k != 'batch'} if old else {}))
         data.update(changes)
-        self.add_fact('branch', bid, data, source=source, at=at, replaces=old['id'] if old else None)
-        return bid
+        self.add_fact('node', nid, data, source=source, at=at, replaces=old['id'] if old else None, batch=batch)
+        return nid
 
-    def path(self, bid, *, at=None):
+    def path(self, nid, *, at=None):
+        """The node first, the topmost last (the root, the main conversation, is not a node)."""
         out, seen = [], set()
-        while bid and bid not in seen:
-            seen.add(bid); b = self.branch(bid, at=at)
-            if not b: break
-            out.append(bid); bid = b.get('parent')
-        return out                                   # the branch first, the top last
+        while nid and nid not in seen:
+            seen.add(nid); n = self.node(nid, at=at)
+            if not n: break
+            out.append(nid); nid = n.get('parent')
+        return out
 
-    def children(self, bid, *, at=None):
-        return [k for k, b in self.branches(at=at).items() if b.get('parent') == bid]
-
-    # ---- assignments ----------------------------------------------------------------------------------------------------
-    def assign(self, entry, branch, *, source, at=None, part=None, replaces=None):
-        """An entry (or a part of it: the quoted text) belongs to a branch; branch None means CTM itself."""
-        return self.add_fact('assign', entry, {'branch': branch, 'part': part}, source=source, at=at, replaces=replaces)
-
-    def assignments(self, entry=None, *, at=None):
-        return self.current('assign', subject=entry, at=at)
-
-    def _branch_index(self):
-        """Present time: branch -> {entry id: [parts]}, and branch -> time of its latest entry (one pass, cached)."""
-        if 'branch_index' not in self._cache:
-            idx = {}
-            for f in self.current('assign'):
-                idx.setdefault(f['data'].get('branch'), {}).setdefault(int(f['subject']), []).append(f['data'].get('part'))
-            ats = dict(self.db.execute('select id, at from entries').fetchall())
-            last = {b: max(ats.get(e, 0) for e in es) for b, es in idx.items() if es}
-            self._cache['branch_index'] = (idx, last)
-        return self._cache['branch_index']
-
-    def last_entry_at(self, bid):
-        return self._branch_index()[1].get(bid)
-
-    def branch_entries(self, bid, *, at=None, kinds=None):
-        """Entries assigned to a branch, oldest first, with the part of each that belongs to it."""
+    def child_nodes(self, nid, *, at=None):
         if at is None:
-            parts = self._branch_index()[0].get(bid, {})
+            by = self._cache.get('kids')
+            if by is None:
+                by = {}
+                for k, n in self.nodes().items(): by.setdefault(n.get('parent'), []).append(k)
+                self._cache['kids'] = by
+            return list(by.get(nid, []))
+        return [k for k, n in self.nodes(at=at).items() if n.get('parent') == nid]
+
+    def subtree(self, nid):
+        """The node and every node under it."""
+        out, todo = [], [nid]
+        while todo:
+            x = todo.pop(); out.append(x); todo += self.child_nodes(x)
+        return out
+
+    # ---- where entries are placed ----------------------------------------------------------------------------------------
+    def place(self, entry, node, *, source, at=None, part=None, replaces=None, batch=None):
+        """An entry (or a part of it: the quoted text) belongs to a node; node None means CTM itself (the root)."""
+        return self.add_fact('place', entry, {'node': node, 'part': part}, source=source, at=at, replaces=replaces, batch=batch)
+
+    def places(self, entry=None, *, at=None):
+        if at is None:
+            return self.current('place') if entry is None else list(self._index()[2].get(int(entry), []))
+        return self.current('place', subject=entry, at=at)
+
+    def _index(self):
+        """Present time: node -> {entry id: [parts]}, node -> time of its latest direct entry, entry -> its place facts."""
+        if 'index' not in self._cache:
+            idx, by_entry = {}, {}
+            for f in self.current('place'):
+                e = int(f['subject'])
+                idx.setdefault(f['data'].get('node'), {}).setdefault(e, []).append(f['data'].get('part'))
+                by_entry.setdefault(e, []).append(f)
+            ats = dict(self.db.execute('select id, at from entries').fetchall())
+            last = {n: max(ats.get(e, 0) for e in es) for n, es in idx.items() if es}
+            self._cache['index'] = (idx, last, by_entry, ats)
+        return self._cache['index']
+
+    def node_entries(self, nid, *, at=None, kinds=None):
+        """Entries placed directly in a node, oldest first, with the part of each that belongs to it."""
+        if at is None:
+            parts = self._index()[0].get(nid, {})
         else:
             parts = {}
-            for f in self.current('assign', at=at):
-                if f['data'].get('branch') == bid: parts.setdefault(int(f['subject']), []).append(f['data'].get('part'))
+            for f in self.current('place', at=at):
+                if f['data'].get('node') == nid: parts.setdefault(int(f['subject']), []).append(f['data'].get('part'))
         es = self.entries(ids=list(parts), kinds=kinds)
         return [dict(e, parts=[p for p in parts[e['id']] if p]) for e in es]
 
-    # ---- rules, folds, sub conversations ---------------------------------------------------------------------------------
-    def rules(self, *, at=None):
-        return [dict(f['data'], id=f['subject'], fact=f['id'], source=f['source'], at=f['at']) for f in self.current('rule', at=at)]
+    def entry_ids(self, nid):
+        return sorted(self._index()[0].get(nid, {}))
 
-    def pin(self, data, *, source, at=None, replaces=()):
-        """A pinned rule; the rules it replaces are no longer current (the first one through `replaces`, the others retracted)."""
-        rid = self.new_id('rule')
-        olds = [self.one('rule', r) for r in replaces]
-        olds = [o for o in olds if o]
-        fid = self.add_fact('rule', rid, dict(data, replaced=[o['subject'] for o in olds]), source=source, at=at,
+    def last_entry_at(self, nid):
+        """The time of the latest entry in the node's subtree."""
+        last = self._index()[1]
+        return max([last.get(x, 0) for x in self.subtree(nid)] + [0]) or None
+
+    def first_at(self, nid):
+        """When a node began: its earliest entry in its subtree, else its creation."""
+        idx, _, _, ats = self._index()
+        ts = [ats.get(e) for x in self.subtree(nid) for e in idx.get(x, {})]
+        ts = [t for t in ts if t]
+        if ts: return min(ts)
+        h = self.history('node', nid)
+        return h[0]['at'] if h else 0
+
+    def children(self, nid):
+        """A node's children in time order: its child nodes and the entries placed directly in it."""
+        idx, _, _, ats = self._index()
+        out = [{'type': 'node', 'id': k, 'at': self.first_at(k)} for k in self.child_nodes(nid)]
+        out += [{'type': 'entry', 'id': e, 'at': ats.get(e, 0), 'parts': [p for p in parts if p]} for e, parts in idx.get(nid, {}).items()]
+        return sorted(out, key=lambda c: (c['at'], 0 if c['type'] == 'node' else 1, str(c['id'])))
+
+    # ---- holds ---------------------------------------------------------------------------------------------------------
+    def holds(self, *, at=None):
+        return [dict(f['data'], id=f['subject'], fact=f['id'], source=f['source'], at=f['at']) for f in self.current('hold', at=at)]
+
+    def hold(self, data, *, source, at=None, replaces=()):
+        """A hold; the holds it replaces are no longer current (the first one through `replaces`, the others retracted)."""
+        hid = self.new_id('hold')
+        olds = [o for o in (self.one('hold', r) for r in replaces) if o]
+        fid = self.add_fact('hold', hid, dict(data, replaced=[o['subject'] for o in olds]), source=source, at=at,
                             replaces=olds[0]['id'] if olds else None)
-        for o in olds[1:]: self.add_fact('retract', o['subject'], {'kind': 'rule', 'why': f'replaced by {rid}'}, source=source, at=at, replaces=o['id'])
-        return rid, fid
+        for o in olds[1:]: self.add_fact('retract', o['subject'], {'kind': 'hold', 'why': f'replaced by {hid}'}, source=source, at=at, replaces=o['id'])
+        return hid, fid
 
-    def fold(self, return_entry, *, at=None):
-        f = self.one('fold', return_entry, at=at)
-        return f['data'] if f else None
+    # ---- folds ---------------------------------------------------------------------------------------------------------
+    def fold(self, subject, *, at=None):
+        """The folded form of a node (subject 'N3') or the short form of an entry (an entry id, or '#12')."""
+        if isinstance(subject, int) or (isinstance(subject, str) and subject.isdigit()): subject = esub(subject)
+        f = self.one('fold', subject, at=at)
+        return dict(f['data'], fact=f['id'], at=f['at']) if f else None
 
+    def set_fold(self, subject, data, *, source='ctm', at=None):
+        if isinstance(subject, int): subject = esub(subject)
+        old = self.one('fold', subject)
+        return self.add_fact('fold', subject, data, source=source, at=at, replaces=old['id'] if old else None)
+
+    # ---- uses (activation) -------------------------------------------------------------------------------------------------
+    def now_t(self):
+        """The present on the activity clock: the number of the user's messages so far."""
+        if 'now_t' not in self._cache:
+            self._cache['now_t'] = self.db.execute("select count(*) from entries where kind='user'").fetchone()[0]
+        return self._cache['now_t']
+
+    def t_of(self, eid):
+        """An entry's time on the activity clock."""
+        if 't_of' not in self._cache:
+            t, out = 0, {}
+            for i, k in self.db.execute('select id, kind from entries order by id').fetchall():
+                if k == 'user': t += 1
+                out[i] = t
+            self._cache['t_of'] = out
+        return self._cache['t_of'].get(int(eid), self.now_t())
+
+    def use(self, subject, how, *, at=None, why=None, t=None):
+        """Something was used: a node ('N3') or an entry ('#12'). Being shown in a context is not a use."""
+        self.db.execute('insert into uses(t, at, subject, how, why) values (?,?,?,?,?)',
+                        (self.now_t() if t is None else t, at if at is not None else time.time(), str(subject), how, why))
+        self._cache.pop('uses', None); self._cache.pop('base', None)
+
+    def uses(self):
+        """subject -> [(t, how, why)]"""
+        if 'uses' not in self._cache:
+            out = {}
+            for t, s, how, why in self.db.execute('select t, subject, how, why from uses order by id').fetchall():
+                out.setdefault(s, []).append((t, how, why))
+            self._cache['uses'] = out
+        return self._cache['uses']
+
+    # ---- sub conversations (executors) ---------------------------------------------------------------------------------------
     def sub(self, sid):
         f = self.one('sub', sid)
         return dict(f['data'], id=sid) if f else None
 
-    def subs(self, branch=None):
+    def subs(self, node=None):
         out = [dict(f['data'], id=f['subject']) for f in self.current('sub')]
-        return [s for s in out if branch is None or s.get('branch') == branch]
+        return [s for s in out if node is None or s.get('node') == node]
 
     def set_sub(self, sid, *, source='ctm', at=None, **changes):
         old = self.one('sub', sid) if sid else None
         sid = sid or self.new_id('sub')
-        data = dict(old['data'] if old else {'branch': None, 'state': 'new', 'session_file': '', 'seen': 0, 'readonly': False})
+        data = dict(old['data'] if old else {'node': None, 'state': 'new', 'session_file': '', 'seen': 0, 'readonly': False})
         data.update(changes)
         self.add_fact('sub', sid, data, source=source, at=at, replaces=old['id'] if old else None)
         return sid
