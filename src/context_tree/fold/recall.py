@@ -13,17 +13,18 @@ import math
 
 NL = '\n'
 SPAN = 12                 # children shown one by one per node; beyond it a node's children are grouped
-DECAY = 0.5               # ACT-R's usual decay
-PARAMS = {                # set by measurement (docs/fold-design.md 7a); these are starting values
+DECAY = 2.0               # measured: on where the next message goes, 0.5 (ACT-R's usual value) lets old, much-used work crowd out
+                          # what was just used (test MRR 0.46); 2.0 with the spread beats recency alone (0.755 vs 0.662)
+PARAMS = {                # set by measurement (docs/fold-design.md 7a, 8b); the thresholds are provisional until block 3
     'w_tree': 1.0,        # spread from the focus: w_tree / (1 + steps in the tree)
     'w_meaning': 4.0,     # spread from the words: w_meaning * max(0, similarity - sim0)
     'sim0': 0.25,
     'w_builds': 1.0,      # a node the focus builds on, or that builds on it
-    'tau_point': -0.5,    # a node outside the focus becomes an entry point
-    'tau_unfold': 0.5,    # a child node is unfolded
-    'tau_fold': -1.5,     # a child node is shown as its folded form (else one line)
-    'tau_full': -1.0,     # an entry is shown in full
-    'tau_short': -2.5,    # an entry is shown as its short form (else one line)
+    'tau_point': -2.0,    # a node outside the focus becomes an entry point (one use about 2 messages ago, before spread)
+    'tau_unfold': 2.0,    # a child node is unfolded
+    'tau_fold': -6.0,     # a child node is shown as its folded form (else one line): one use about 20 messages ago
+    'tau_full': -4.0,     # an entry is shown in full: about 6 messages ago
+    'tau_short': -10.0,   # an entry is shown as its short form (else one line): about 150 messages ago
     'working': 6,         # the focus's latest entries always in full (working memory)
     'points': 6,          # entry points outside the focus at most
     'inside': 2,          # entries recalled by meaning inside an entry point
@@ -33,7 +34,7 @@ PARAMS = {                # set by measurement (docs/fold-design.md 7a); these a
 # ---- activation ------------------------------------------------------------------------------------------------------------
 def _act(ts, now):
     s = sum((now - t + 1) ** -DECAY for t in ts if t <= now)
-    return math.log(s) if s > 0 else -10.0
+    return math.log(s) if s > 0 else -50.0
 
 
 def base_levels(mem):
@@ -120,14 +121,14 @@ class Recall:
         return self.p['w_meaning'] * max(0.0, s - self.p['sim0'])
 
     def node(self, nid):
-        b = self.base.get(nid, -10.0)
+        b = self.base.get(nid, -50.0)
         if self.focus: b += self.p['w_tree'] / (1 + tree_steps(self.mem, nid, self.focus))
         if nid in self.builds: b += self.p['w_builds']
         return b + self.meaning(nid)
 
     def entry(self, eid):
         k = f'#{eid}'
-        return self.base.get(k, -10.0) + self.meaning(k)
+        return self.base.get(k, -50.0) + self.meaning(k)
 
     def points(self, exclude=(), k=None):
         """Entry points outside `exclude`: the nodes whose priority is above tau_point, best first."""

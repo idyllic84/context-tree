@@ -370,6 +370,51 @@ a new executor's context (terra; "in the recent conversation of other works" lin
 | Another work touching the object, or anywhere for a global rule | 2 complete, 2 partial of 4 | 4/4 |
 | A rule of one work given as a rule to an unrelated work | 1 (made into general behaviour guidance) | 1 (pinned global; the annotators: one work) |
 
+## 8b. Results of the tree design (2026-12-13)
+
+**Activation (block 4).** Offline, no model calls: 18 labelled windows (the tree at each window's start from the whole earlier
+record; each message then placed where the annotators put it, so activation evolves). For the 222 messages both annotators placed
+in the same existing node, every node (median 58) was ranked by several rules; the rule was chosen on the windows used before to
+tune prompts (102 messages) and tested on the others (120).
+
+| Ranking (test) | MRR | first | top 5 | top 12 |
+|---|---|---|---|---|
+| recency alone (the latest entry in the subtree) | 0.662 | 45% | 97% | 100% |
+| recency + spread (tree, meaning) | 0.718 | 55% | 96% | 100% |
+| base activation, decay 0.5 (ACT-R's usual value), + spread | 0.462 | 17% | 82% | 96% |
+| base activation, decay 2.0, no spread | 0.656 | 43% | 97% | 100% |
+| **base activation, decay 2.0, + spread (chosen on the tuning windows)** | **0.755** | **62%** | 98% | 100% |
+
+Paired on the test messages, the chosen rule ranks the node better than recency alone on 33 and worse on 1, better than recency
+with the same spread on 19 and worse on 6. Frequency of use on its own adds nothing to recency; with a slow decay it crowds out
+what was just used (a node that had hundreds of messages long ago outranks the one worked on a minute ago); with a fast decay it
+breaks ties among recent nodes, and the spread does most of the rest. Adopted: decay 2.0. Not shown here: whether activation picks
+the right old material inside a long work (block 3).
+
+**Place (block 1).** Three labelled windows never used before (c2410, c725, c7705; 40 messages each, the third stopped at 27 to
+keep the run under 30 minutes), the tree design and the first version (assign candidate C) from the same start, the reply actually
+given as the executor's return, node folds off in both (the first version had none):
+
+| | first version | tree |
+|---|---|---|
+| Agreed existing node chosen right | 19/20 | 20/20 |
+| Agreed new work opened | 32/46 | 32/46 (2 more asked first) |
+| Agreed same-work pairs kept together | 460/514 | 451/514 |
+| Agreed different-work pairs kept apart | 1059/1093 | 1093/1093 |
+| Input tokens of the placing call, median | 4,900-6,200 | 9,500-10,800 |
+| Calls per message with its reply | 3.0 | 2.0-2.1 (holds judged after 2 of 40 messages; the first version's rules after every one) |
+| Waiting until the message is sent on, median | - | 5.8-6.7 s |
+
+The two windows that were also run in full gave identical results; in the third the tree kept every different work apart and
+split a few messages of one work. The placing call's input doubled: nodes without a fold list their latest twelve parts; it is to
+be shortened. Holds recorded looked right (a read-only limit on cluster access, a fact about the environment, decisions) but one
+restated the user's words ("2 and 3" spelled out) instead of quoting them.
+
+**Found.** A node of thousands of entries is grouped the first time it is folded: about 260 grouping calls for the largest work
+(3,800 messages), an hour in a row or minutes in parallel (batches of one level are independent). A replay that folds after
+every return therefore stalls on such a node; real use needs the import to group long histories once, in parallel, before use.
+New node ids could collide with imported ones (ids were counted, not taken after the largest); fixed.
+
 ## 8a. Decisions carried over from ctm2
 
 Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured
@@ -420,5 +465,5 @@ looking inside; merge proposals), `tests/test_fold_app.py` (the application with
 after a stop, retry, release, undo). Found while rewriting: events of returns were never written (an argument clash in the event
 log), so the first version's usage reports counted no returns.
 
-Not done yet: the evaluation of 7b; importing earlier history (the first version's research replays and ctm2's memory) into
+Not done yet: blocks 2, 3, 5 and 6 of 7b (1 and 4 in 8b); importing earlier history (the first version's research replays and ctm2's memory) into
 the tree; documents and behaviour guidance; returning a node to its state before a given message.

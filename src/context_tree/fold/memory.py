@@ -82,8 +82,11 @@ class Memory:
 
     # ---- the index ----------------------------------------------------------------------------------------------------
     def new_id(self, kind):
-        n = self.db.execute('select count(distinct subject) from facts where kind=?', (kind,)).fetchone()[0]
-        return f'{PREFIX[kind]}{n + 1}'
+        """The next id after the largest in use (imported ids need not be consecutive)."""
+        p = PREFIX[kind]
+        n = max([int(s[len(p):]) for (s,) in self.db.execute('select distinct subject from facts where kind=?', (kind,)).fetchall()
+                 if s.startswith(p) and s[len(p):].isdigit()] + [0])
+        return f'{p}{n + 1}'
 
     @staticmethod
     def new_batch():
