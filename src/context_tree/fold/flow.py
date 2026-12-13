@@ -299,6 +299,11 @@ class Fold:
             sims = r.similarity({f"#{e['id']}": R.entry_text(m, e) for e in ents})
             best = [k for s, k in sorted(((s, k) for k, s in sims.items()), reverse=True)[:5] if s - r.p['sim0'] > 0.1]
             if best: out = (out + NL if out else '') + R.unfold_on_request(m, best, why=need['what'], source='agent')
+            path = set(m.path(nid))                    # holds on the path not given (there were too many): the closest ones
+            hs = [h for h in m.holds() if h.get('node') in path or h.get('scope') == 'root']
+            if len(hs) > V.PATH_HOLDS:
+                near = V._closest_holds(hs, need['what'], self.embed, 8)
+                out = (out + NL if out else '') + 'What the user said that holds, about this:' + NL + V.holds_text(m, near)
         return out
 
     def _proxy(self, nid, fold, at):
@@ -414,15 +419,13 @@ class Fold:
 
     def _make_group(self, nid, parts, title, identity, batch, at, why=None):
         m = self.mem
+        moves = [(c['id'], f) for c in parts if c['type'] == 'entry' for f in m.places(c['id']) if f['data'].get('node') == nid]
         g = m.set_node(None, source='ctm', at=at, batch=batch, title=title, purpose=identity, parent=nid, status='open',
                        grouped=why or 'by meaning')
         for c in parts:
-            if c['type'] == 'node':
-                m.set_node(c['id'], source='ctm', at=at, batch=batch, parent=g)
-            else:
-                for f in m.places(c['id']):
-                    if f['data'].get('node') == nid:
-                        m.place(c['id'], g, source='ctm', at=at, part=f['data'].get('part'), replaces=f['id'], batch=batch)
+            if c['type'] == 'node': m.set_node(c['id'], source='ctm', at=at, batch=batch, parent=g)
+        for e, f in moves:
+            m.place(e, g, source='ctm', at=at, part=f['data'].get('part'), replaces=f['id'], batch=batch)
         return g
 
     # ---- corrections ------------------------------------------------------------------------------------------------------

@@ -203,7 +203,8 @@ async function renderSession() {
       <button class="link" data-input="${s.entry}">view the last input</button>${s.first ? `<button class="link" data-input="${s.first.entry}">view its first input</button>` : ''}</div>`;
   if (s.first) head += `<div class="meta">The agent continues its session: it holds its first input (${s.first.chars.toLocaleString()} characters) and everything since; pi may have compacted it, which CTM cannot see.</div>`;
   head += '<div style="margin-top:4px">' + secs.map((x) => `<div><span class="bar" style="width:${Math.max(2, 160 * x.chars / max)}px"></span>${esc(x.name)} <span class="meta">${x.chars.toLocaleString()}</span></div>`).join('') + '</div>';
-  if (h['on the path'] !== undefined) head += `<div class="meta" style="margin-top:4px">Holds given: ${h['on the path']} on the path and everywhere · ${(h.objects || [0, 0])[0]} of ${(h.objects || [0, 0])[1]} object holds (${esc(h['chosen by'] || '')})</div>`;
+  if (h['on the path'] !== undefined) { const op = Array.isArray(h['on the path']) ? h['on the path'] : [h['on the path'], h['on the path']];
+    head += `<div class="meta" style="margin-top:4px">Holds given: ${op[0]} of ${op[1]} on the path and everywhere · ${(h.objects || [0, 0])[0]} of ${(h.objects || [0, 0])[1]} object holds (${esc(h['chosen by'] || '')})</div>`; }
   head += `<div class="meta">${smode === 'has' ? 'What the agent has' : 'In the last input'}: ` + Object.entries(lv || {}).map(([k, n]) => `${esc(LV[k] || k)} ${n}`).join(' · ') + '</div></div>';
   const tree_ = await cutNode(d.node.id, d.node.title, 0);
   const els = (d.elsewhere || []).filter((x) => (smode === 'has' ? x.has : x.last));

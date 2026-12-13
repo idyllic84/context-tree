@@ -43,8 +43,18 @@ class Memory:
     def commit(self):
         self.db.commit()
 
-    def _changed(self):
-        self._live = None; self._cache = {}
+    def _changed(self, kind=None, fid=None, replaces=None):
+        """Keep the present-time caches right after a new fact. A fact that is not a retraction is current and makes the fact it
+        replaces not current, so the set of current facts is updated in place; a retraction can restore earlier facts, so then
+        everything is recomputed. Cached reads are dropped only for the kind that changed."""
+        if kind is None or kind == 'retract' or self._live is None:
+            self._live = None; self._cache = {}
+            return
+        self._live.add(fid)
+        if replaces is not None: self._live.discard(replaces)
+        for k in (('current', kind), ('one', kind), 'base'): self._cache.pop(k, None)
+        if kind == 'place': self._cache.pop('index', None)
+        if kind == 'node': self._cache.pop('kids', None)
 
     # ---- the record ---------------------------------------------------------------------------------------------------
     def add_entry(self, kind, text, *, at=None, **meta):
@@ -96,7 +106,7 @@ class Memory:
         if batch: data = dict(data, batch=batch)
         cur = self.db.execute('insert into facts(at, source, kind, subject, data, replaces) values (?,?,?,?,?,?)',
                               (at if at is not None else time.time(), source, kind, str(subject), json.dumps(data, ensure_ascii=False), replaces))
-        self._changed()
+        self._changed(kind, cur.lastrowid, replaces)
         return cur.lastrowid
 
     def _current_ids(self, at=None):

@@ -220,6 +220,42 @@ def test_holds_reach_at_any_distance():
     assert 'responses must stay under 200 ms' in text.split('## What holds')[1].split('## Memory')[0]
 
 
+def test_many_holds_on_a_path_are_chosen_and_counted():
+    f, sc, subs = setup()
+    m = f.mem
+    n = m.set_node(None, source='ctm', title='Old long work')
+    for k in range(45):
+        m.hold({'type': 'constraint', 'text': f'old requirement {k}', 'scope': 'node', 'node': n}, source='ctm')
+    info = {}
+    hs = V.holds_for(m, n, info=info)
+    assert info['on the path'] == [V.PATH_HOLDS, 45] and info['left out'] == 15
+    assert 'old requirement 44' in V.holds_text(m, hs)                       # the latest are always given
+    text = V.input_new(m, n, 'go on')
+    assert '15 more recorded' in text and 'NEED: holds about' in text
+
+
+def test_import_grouping_runs_in_parallel_rounds_until_every_node_fits():
+    from context_tree.fold.importer import group_all
+    f, sc, subs = setup()
+    m = f.mem
+    sizes = {'A': 150, 'B': 40, 'C': 8}
+    for name, k in sizes.items():
+        n = m.set_node(None, source='ctm', title=name)
+        for i in range(k):
+            m.place(m.add_entry('user', f'{name} message {i}'), n, source='ctm')
+    def grouping(system, payload, **kw):                       # thread-safe stand-in: groups of five, by position
+        ids = [x['id'] for x in payload['parts (oldest first)']]
+        assert len(ids) <= GROUP_BATCH
+        return {'groups': [{'title': 'unit', 'parts': ids[k:k + 5]} for k in range(0, len(ids) - 1, 5)]}, {}
+    J.ask = grouping
+    made, calls = group_all(f, threads=4, log=lambda s: None)
+    assert made and calls >= 5
+    assert all(len(R.visible_children(m, x)) <= R.SPAN for x in m.nodes())      # every node fits
+    big = [x for x in m.nodes() if m.node(x)['title'] == 'A'][0]
+    assert max(len(m.path(x)) for x in m.subtree(big)) >= 3                       # the largest grew the deepest
+    assert sum(len(m.node_entries(x, kinds=('user',))) for x in m.subtree(big)) == 150   # nothing lost
+
+
 def test_corrections_move_merge_ungroup_undo():
     f, sc, subs = setup()
     m = f.mem

@@ -10,6 +10,9 @@ from . import recall as R
 NL = '\n'
 RECENT_TURNS = 6          # turns of the main conversation given in original text, whatever node they belong to
 OBJECT_HOLDS = 20         # object holds: the closest in meaning to the focus when there are more
+PATH_HOLDS = 30           # holds on the path: all of them up to this many; beyond it (imported histories hold hundreds), the
+                          # closest in meaning to the work at hand and the latest, and the reader is told how many more there are
+LATEST_HOLDS = 10
 PLACE_CANDIDATES = 12     # nodes shown to place a message (with their paths), beyond the focus and its path
 
 
@@ -19,33 +22,41 @@ def ago(t, now=None):
 
 
 # ---- holds ----------------------------------------------------------------------------------------------------------------
-def holds_for(mem, nid=None, *, about='', embed=None, k=OBJECT_HOLDS, info=None):
-    """The holds that apply at a node: the root's, those of every node on its path, and object holds (the k closest in meaning
-    to `about` when there are more; without embeddings, the latest k)."""
+def _closest_holds(hs, about, embed, k):
+    if len(hs) <= k: return hs
+    if not (embed and about): return hs[-k:]
+    import numpy as np
+    v = np.array(embed([about[:2000]] + [(h.get('text') or '')[:500] for h in hs]), dtype=float)
+    v /= np.linalg.norm(v, axis=1, keepdims=True) + 1e-9
+    keep = set(np.argsort(-(v[1:] @ v[0]))[:k].tolist())
+    return [h for n, h in enumerate(hs) if n in keep]
+
+
+def holds_for(mem, nid=None, *, about='', embed=None, k=OBJECT_HOLDS, info=None, limit=PATH_HOLDS):
+    """The holds that apply at a node: the root's and those of every node on its path - all of them up to `limit`, beyond it the
+    latest and those closest in meaning to `about` - and object holds (the k closest in meaning when there are more)."""
     path = set(mem.path(nid)) if nid else set()
     on_path, objects = [], []
     for h in mem.holds():
         sc = h.get('scope') or 'root'
         if sc.startswith('object:'): objects.append(h)
         elif sc == 'root' or h.get('node') in path: on_path.append(h)
-    chosen = objects
-    if len(objects) > k:
-        if embed and about:
-            import numpy as np
-            v = np.array(embed([about[:2000]] + [(h.get('text') or '')[:500] for h in objects]), dtype=float)
-            v /= np.linalg.norm(v, axis=1, keepdims=True) + 1e-9
-            keep = set(np.argsort(-(v[1:] @ v[0]))[:k].tolist())
-            chosen = [h for n, h in enumerate(objects) if n in keep]
-        else:
-            chosen = objects[-k:]
+    chosen = _closest_holds(objects, about, embed, k)
+    given = on_path
+    if len(on_path) > limit:
+        latest = on_path[-LATEST_HOLDS:]
+        near = _closest_holds(on_path[:-LATEST_HOLDS], about, embed, limit - LATEST_HOLDS)
+        keep = {h['id'] for h in latest + near}
+        given = [h for h in on_path if h['id'] in keep]
     if info is not None:
-        info.update({'on the path': len(on_path), 'objects': [len(chosen), len(objects)],
-                     'chosen by': 'closeness in meaning' if embed and about and len(objects) > k else 'all' if len(objects) <= k else 'latest',
-                     'ids': [h['id'] for h in on_path + chosen]})
-    return on_path + chosen
+        info.update({'on the path': [len(given), len(on_path)], 'objects': [len(chosen), len(objects)],
+                     'chosen by': 'all' if len(on_path) <= limit and len(objects) <= k else 'closeness in meaning and the latest' if embed and about else 'the latest',
+                     'ids': [h['id'] for h in given + chosen], 'left out': len(on_path) - len(given)})
+        if len(on_path) > limit: mem.use('holds-cut', 'holds on the path cut', why=f'{nid}: {len(given)} of {len(on_path)} given')
+    return given + chosen
 
 
-def holds_text(mem, hs):
+def holds_text(mem, hs, left_out=0):
     out = []
     for h in hs:
         sc = h.get('scope') or 'root'
@@ -53,6 +64,9 @@ def holds_text(mem, hs):
                 'withdrawn': '(withdrawn by the user - no longer applies) '}.get(h.get('polarity'), '')
         where = 'everywhere' if sc == 'root' else sc if sc.startswith('object:') else f"for {h.get('node')} {(mem.node(h.get('node')) or {}).get('title', '')}"
         out.append(f"- [{h['id']}] {flag}({h.get('type', 'constraint')}, {where}) {h.get('text', '')}")
+    if left_out:
+        out.append(f"- ({left_out} more recorded on this work's path, less close to what you are doing now; if you need what the user "
+                   f"said about a topic, ask: NEED: holds about <topic>)")
     return NL.join(out)
 
 
@@ -131,7 +145,7 @@ def input_new(mem, nid, words, *, readonly=False, embed=None, shown=None, params
     wd = next(((mem.node(x) or {}).get('working_dir') for x in mem.path(nid) if (mem.node(x) or {}).get('working_dir')), '')
     secs = [('Working agreement', WORKING_AGREEMENT + (NL + READONLY if readonly else '')),
             ('The work', NL.join(['## The work', f"Work: {R.path_text(mem, nid)}", f"Purpose: {n.get('purpose', '')}", f"Working directory: {wd}"])),
-            ('What holds', "## What holds (the user's words; newer ones replaced older ones)" + NL + (holds_text(mem, hs) or '- (nothing recorded)')),
+            ('What holds', "## What holds (the user's words; newer ones replaced older ones)" + NL + (holds_text(mem, hs, info.get('left out', 0)) or '- (nothing recorded)')),
             ('Memory', '## Memory (folded; ask for any [N..] or [#..] you need)' + NL + R.cut(mem, nid, r, shown=shown)),
             ('Recent conversation', '## The latest turns of the conversation (original text; they may belong to other works - only to understand the words below)'
              + NL + recent(mem, shown=shown)),
@@ -153,9 +167,10 @@ def input_forward(mem, sid, words, *, embed=None, shown=None):
     changed = mem.db.execute("select 1 from facts where id > ? and (kind='hold' or (kind='retract' and data like '%\"kind\": \"hold\"%')) limit 1",
                              (s.get('holds_seen', 0),)).fetchone()
     if changed:                                   # set, replaced, withdrawn or restored since: the whole current set, which wins
-        hs = holds_for(mem, nid, about=words, embed=embed)
+        info = {}
+        hs = holds_for(mem, nid, about=words, embed=embed, info=info)
         parts += ['## What holds has changed since your last input; this is what holds now (it wins over earlier statements)',
-                  holds_text(mem, hs) or '- (nothing: earlier statements no longer apply)']
+                  holds_text(mem, hs, info.get('left out', 0)) or '- (nothing: earlier statements no longer apply)']
         if shown is not None:
             for h in hs: shown[h['id']] = 'hold'
     here = set(mem.subtree(nid)) if nid else set()

@@ -415,6 +415,16 @@ restated the user's words ("2 and 3" spelled out) instead of quoting them.
 every return therefore stalls on such a node; real use needs the import to group long histories once, in parallel, before use.
 New node ids could collide with imported ones (ids were counted, not taken after the largest); fixed.
 
+**Importing a long history (2026-12-13).** The first import took over 15 minutes without finishing: every new fact cleared every
+cache and the next read rescanned all facts. The set of current facts is now kept up to date in place (a fact that is not a
+retraction is current and makes the one it replaces not current; only a retraction recomputes), and caches are dropped per kind:
+the same import (188 nodes, 10,126 messages, 9,626 replies) takes 2 seconds. It left 97 nodes over `SPAN` holding 19,335 parts
+(the largest 7,697): about 580 grouping calls in the first round. ctm2's rules in force came in as 2,109 holds, 670 on one work;
+given in full they were 91,000 characters on every input under it. **Holds on a path are now cut when there are more than 30**:
+the 10 latest and the 20 closest in meaning to the work at hand, and the reader is told how many more there are and asks for
+them by topic (the material it asks for includes the closest holds). This departs from "holds are never folded away" for imported
+histories, where most were one-step instructions recorded as lasting; holds recorded in use stay far below the limit.
+
 ## 8a. Decisions carried over from ctm2
 
 Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured
@@ -453,6 +463,7 @@ is in the Git history (until commit `3cf6dad`).
 | `flow.py` | A user message (recorded first, then placed - with up to two looks inside nodes - sent, answered or asked about; holds only when place signals them); an executor's return (short form, relay, continue, the earlier material it asks for, proxy); folding and grouping in three steps (prepare, call, apply) so the call can run off the worker; corrections (move an entry or a node, merge, dissolve, undo) |
 | `runtime.py` | Executors as pi RPC sessions; one modifying executor per working directory |
 | `report.py` | The usage report from `events.jsonl`: waiting time, model use per role, background folds, corrections by kind |
+| `importer.py` | `python -m context_tree.fold.importer --ctm <ctm2 directory> --root <fold directory>`: ctm2's works, messages, replies and rules in force imported (read only), long nodes grouped in parallel rounds, the imported nodes folded bottom up |
 | `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: the tree with each node's activation; the conversation; a node's page (its folded form in three parts, what holds there, executors, how it was organized, with undo of a batch as a whole); the memory as an agent got it (the last input's sections and sizes, how holds were chosen, the cut as a tree to open level by level with each node and entry marked as it appeared, what came from elsewhere; what the executor has from all its inputs, or the last input only) |
 
 Run: `python -m context_tree.fold --root <directory> [--port 8766] [--open]` (the directory is private: keep it outside Git).
