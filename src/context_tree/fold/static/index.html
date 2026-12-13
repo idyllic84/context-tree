@@ -83,7 +83,7 @@ async function op(name, args) { const r = await api('/api/op', Object.assign({op
 let tree = {nodes: []}, selection = null, viewing = null;
 const title = (id) => (tree.nodes.find((b) => b.id === id) || {}).title || id;
 const dotClass = (b) => b.working ? 'working' : b.waiting ? 'waiting' : b.status === 'reported done' ? 'reported' : b.status === 'finished' ? 'done' : '';
-const collapsed = new Set();                       // tree nodes the user closed
+const opened_ = new Set(), closed_ = new Set();   // tree nodes the user opened or closed (by default: the top level and the path of what is viewed)
 
 async function loadTree() {
   tree = await api('/api/tree');
@@ -91,9 +91,13 @@ async function loadTree() {
   for (const b of tree.nodes) (kids[b.parent || ''] = kids[b.parent || ''] || []).push(b);
   for (const k in kids) kids[k].sort((a, b) => (b.last || 0) - (a.last || 0));
   const heats = tree.nodes.map((b) => b.heat), lo = Math.min(...heats, 0), hi = Math.max(...heats, 1);
+  const parent = {}; for (const b of tree.nodes) parent[b.id] = b.parent;
+  const onPath = new Set();
+  for (let x of [viewing, tree.current]) { x = parent[x]; while (x) { onPath.add(x); x = parent[x]; } }
   const rows = [];
   const walk = (p, d) => (kids[p] || []).forEach((b) => {
-    const has = (kids[b.id] || []).length, shut = collapsed.has(b.id);
+    const has = (kids[b.id] || []).length;
+    const shut = closed_.has(b.id) || !(opened_.has(b.id) || onPath.has(b.id) || d === 0);
     rows.push(`<div class="ti${b.id === viewing ? ' sel' : ''}${b.id === tree.current ? ' cur' : ''}" style="padding-left:${4 + d * 14}px" data-id="${b.id}">
       <span class="meta" data-tog="${b.id}" style="width:10px">${has ? (shut ? '▸' : '▾') : ''}</span><span class="dot ${dotClass(b)}"></span>
       <span class="heat" title="activation ${b.heat}"><i style="width:${Math.round(28 * (b.heat - lo) / ((hi - lo) || 1))}px"></i></span>
@@ -251,7 +255,10 @@ async function send() {
 $('#send').onclick = send;
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('#tree').onclick = (e) => {
-  const g = e.target.closest('[data-tog]'); if (g && g.textContent.trim()) { const id = g.dataset.tog; collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id); return loadTree(); }
+  const g = e.target.closest('[data-tog]');
+  if (g && g.textContent.trim()) { const id = g.dataset.tog;
+    if (g.textContent.trim() === '▾') { closed_.add(id); opened_.delete(id); } else { opened_.add(id); closed_.delete(id); }
+    return loadTree(); }
   const t = e.target.closest('[data-id]'); if (t) { openNode(t.dataset.id, true); loadSession(t.dataset.id); }
 };
 $('#chip').onclick = (e) => { if (e.target.id === 'unsel') { selection = null; loadTree(); } };
