@@ -267,6 +267,17 @@ A task to “add an available region to a service's configuration” went throug
 - Lesson: a limit added for safety must be checked against the real limit and against how often it fires on real data; a small fixed
   window that fires on half of the cases is a judgment about content, made by code.
 
+### 6.5 CTM-Fold: from typed works with one level of folds to one tree of untyped, nested folds (2026-11-26)
+
+The first version of [CTM-Fold](fold-design.md) kept ctm2's tree of works (goal or task) and, inside each work, a flat series of
+episodes folded once and shown at a resolution falling with distance (three in full, twelve folded, sixty as one line, the rest
+counted). On real history it held the length (the largest work, 3,800 messages, gave 11,500 characters), but 99% of that work's
+history was left as a count, and a decision or an approach rejected long ago could no longer reach an executor; "ask for it by its
+number" had no path. The user's requirement: folding builds the tree, its levels have no types and their number is not fixed.
+Replaced by one tree of untyped nodes grouped by meaning when they exceed a span, folded from their children at any depth, cut for
+each view by use-based activation with a spread from the focus, and holds (requirements in the user's words) scoped to nodes and
+kept outside the folds. The Goal and Task types and the fixed levels L0-L3 of the concept model are not taken over.
+
 ## 7. Patterns in Decision-Making
 
 1. **Structure takes priority over similarity.** This appeared three times (V3 branching by tree, selecting candidates by pointing method in the seventh turn, and vetoing the addition of related work based on similarity). Each time, it was because similar things do not necessarily belong to the same matter.

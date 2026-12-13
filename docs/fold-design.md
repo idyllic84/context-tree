@@ -1,6 +1,6 @@
 # CTM-Fold: One Main Conversation, Folded
 
-Status: implemented, tested offline and run once with real pi sub conversations and models (2026-11-26); not yet used for real work; see sections 8 and 9. The mainline `ctm2` stays as it is.
+Status: the first version (typed works, one level of folds) is implemented and evaluated (sections 8 and 9). Sections 3-7 describe the tree of untyped, nested folds the user required on 2026-11-26; it replaces the first version and is being implemented. The mainline `ctm2` stays as it is.
 
 ## 1. Why
 
@@ -30,96 +30,229 @@ words and edits over CTM's inference; executor reports never replace what the us
 distance (3.2: L0 handle, L1 card, L2 details, L3 original text); asking or acting by reversibility; executors get the user's
 own words and the context, never a paraphrase.
 
-What changes is the representation of memory and the carrier of context, below.
+What changes is the representation of memory and the carrier of context, below. Not taken from the concept model: the Goal and
+Task types (any node can be a work; larger works emerge by grouping, 3.1) and resolution by distance with fixed levels L0-L3
+(replaced by a cut by activation with a spread from the focus, 4).
 
-## 3. Data
+## 3. One tree of folds
 
-All tables are append-only. Nothing is updated in place or deleted; "current" is computed.
+### 3.1 Why the nodes have no types and the tree no fixed depth
 
-- **Entries** (the record): `user` (a message, with the UI selection), `ctm` (what CTM says in the main conversation), `dispatch`
-  (the exact input given to a sub conversation), `return` (a sub conversation's reply, with the files it changed), `note`.
-- **Facts** (the index), each with time, source (`user`, `ctm`, `sub`) and optionally the fact it replaces:
-  - `branch`: a work - title, purpose, parent, kind (goal or task), status, working directory. A later fact on the same branch
-    changes one field.
-  - `assign`: which branch an entry (or a part of it, a quoted span) belongs to. A reassignment replaces the earlier fact.
-  - `rule`: a pinned statement - constraint, decision (in force, rejected or questioned), guidance or fact - with its scope
-    (global, a branch, an object) and the entries that ground it; the user's words quoted, not paraphrased.
-  - `fold`: the summary of one return (what was done, changed, verified, open, failed): the folded form of that episode.
-  - `sub`: a sub conversation - its branch, session file, state, the last entry it has seen.
-  - `retract`: undoes the fact it replaces (an undo is a new fact; undoing it again restates the old one).
+The user's requirement (2026-11-26): folding builds the tree; the levels of folding are not typed, and their number is not fixed.
 
-A fact is current when no later fact replaces it. "As of time T" is the same computation over facts before T, so any state of the
-index can be shown and restored.
+- **What level a thing is has no fixed answer.** The same work is a project seen from one side and a step of a larger one seen from
+  another, and it changes: a small repair grows into a project, a plan shrinks into one change. With types (Goal, Task, phase,
+  episode) every node first needs a classification that does not help the work and can be wrong (ctm2 had a Goals prompt, a
+  structure prompt and reclassification). Without types this whole kind of error does not exist.
+- **Every type brings its own rules**: its own prompt, its own assembly, its own special cases. Untyped, there are two
+  operations - fold these into one node, unfold a node - the same at every level: one judgment, one prompt, testable once and
+  within reach of weaker models.
+- **Work and folding are the same act.** The main conversation is the root; nodes appear by folding what belongs together; "a
+  work" is the name for some nodes. An executor, a working directory or rules can be attached to any node: attributes, not types.
+- **The depth follows the material.** A thing of a few messages needs one level; a work of 3,800 messages needs several. A fixed
+  depth pads the short and flattens the long; the first version had one level of folds below the works, and a long work's earlier
+  history was left as a count of entries (section 8).
+- **Like chunks in memory**: chunks of chunks with no prescribed levels; what is familiar is merged into larger chunks; how often
+  and how recently a chunk is used decides how readily it comes back (3.4).
+- **One kind of reorganization**: splitting, merging, moving, inserting or removing a level are all changes of parents, followed by
+  refolding what they touch; all are undone the same way, and all can be rebuilt from the record.
 
-## 4. Views (folding)
+### 3.2 The record (unchanged)
 
-A view is assembled by code for one call; nothing in it is stored as memory.
+Entries, append-only: `user` (a message, with the UI selection), `ctm` (what CTM says in the main conversation), `dispatch` (the
+exact input given to an executor, with how every node and entry appeared in it), `return` (an executor's reply, with the files it
+changed), `note`. Entries are never changed; everything below is an index over them, can be wrong, and is then rebuilt.
 
-- **Outline**: the tree of branches. Every branch at L0 (title, status, last activity); the branches near the focus (the current
-  branch, its path, its recently active siblings, the branches with a working sub conversation or waiting for the user) at L1
-  (purpose, latest state, open items).
-- **A branch unfolded**: its entries in original text, oldest first. The branch's history is a series of episodes (a dispatch
-  and its return); earlier episodes appear as their `fold` summaries and the latest ones in full (resolution by distance inside the
-  branch). A folded episode can always be unfolded again: its text is in the record.
-- **Pinned**: the current rules that apply to the branch - global, on its path, on the objects it touches - in the user's words,
-  with rejected approaches marked. They are never hidden inside a folded summary.
-- **Recent conversation**: the last turns of the main conversation in original text, whatever branch they belong to (they are what
-  a short message refers to).
+### 3.3 Nodes
+
+A node has an id, a parent, a title (a short handle the user recognizes), and its **folded form**: what it is for, what was done,
+what holds now inside it (decisions, approaches rejected, findings, each citing the children it comes from), its state (open,
+finished, waiting for the user, abandoned) and what is open. Its children are entries and nodes, in time order; a child node's time
+is its first entry's. Optional attributes: a working directory (inherited down the tree), executors (sub conversations) attached to
+it, the holds scoped to it. The root is the main conversation.
+
+A long entry (a return, a long message) also has a **short form**: the summary of a return written when it comes back, or the first
+lines of a message.
+
+**Span.** A node shows at most `SPAN` children one by one. When its children not yet grouped exceed `SPAN`, the fold of that node
+groups them, by meaning and not by adjacency in time (the user's messages interleave), into new child nodes. Depth therefore grows
+where the material grows, about logarithmically in its size, and every judgment over a node reads at most `SPAN` children's short or
+folded forms: **the input of every judgment is bounded whatever the length of the history**. A node left with a single child is
+shown as that child (the chain is skipped in views, the node stays).
+
+### 3.4 Uses and activation
+
+How readily a node or entry comes back follows its use, as in memory (ACT-R's base-level activation):
+`base = ln Σ_j (now − t_j)^(−0.5)` over its uses `t_j`, the time counted in the user's messages (activity), so idle days do not erode
+memory. Uses:
+- it was created, or a child was added to it (the work went on in it);
+- the user's message was placed in it, or the user opened it on the page;
+- an executor, the answer or the proxy asked for it or cited it (judgments output the ids they rest on);
+- a use of an entry or node is a use of each of its ancestors (they contained it).
+
+**Being shown in a context is not a use**: otherwise what is shown is used, what is used is shown, and the same nodes stay forever.
+
+For one view, activation adds a spread from the current focus (ACT-R's context term): closeness in the tree to the focus node and
+closeness in meaning to the words at hand (embeddings). `priority = base + spread`.
+
+**Holds are not subject to activation** (3.5): a requirement that is rarely mentioned ("never touch production") still holds.
+Activation decides how much of the episodes is shown, never whether a requirement applies.
+
+### 3.5 Holds
+
+What keeps holding - a requirement, a constraint, a decision in force or rejected, guidance - in the user's words, quoted, with its
+scope: a node (its subtree: the node where it was said, a larger one on its path, or the root for everything) or an object (it
+follows the object wherever it is touched). A later hold can replace or withdraw it; a replaced hold can be restored. One mechanism
+replaces the first version's two (rules pinned by a judgment per message, and the user's words a fold marked as still holding):
+with untyped nodes "this work's requirement" and "a larger work's rule" differ only in the scope node. Executor reports never
+become holds; the user's words and edits do.
+
+### 3.6 Facts (the index)
+
+Append-only, each with time, source (`user`, `ctm`, `sub`) and optionally the fact it replaces; "current" and "as of T" are computed.
+
+| Fact | What it says |
+|---|---|
+| `node` | a node: parent, title, working directory; a later fact changes fields (a move is a change of parent) |
+| `place` | which node an entry (or a part of it, a quoted span) belongs to; a later one replaces it |
+| `group` | these children of a node now form a new node (its id and title); undone by a `retract` (ungrouping) |
+| `merge` | two nodes are one: the children of one go to the other |
+| `fold` | the folded form of a node, or the short form of an entry, as of its children at the time; marks its ancestors stale |
+| `hold` | a hold with its scope and the entries that ground it |
+| `use` | a use of a node or entry (kind and time), for activation |
+| `sub` | an executor: its node, session file, state, the last entry it has seen, notices to give it |
+| `retract` | undoes the fact it names; a retract of a retract restores |
+
+## 4. Views: a cut through the tree
+
+A view is computed by code for one call; nothing in it is stored as memory. Every view is a **cut**: some nodes unfolded (their
+children shown), the others folded (their folded form) or as one line (title and state); entries in full, as their short form or as
+one line.
+
+- **The cut around a focus** (the node an executor works in, or the node a question is about): its path from the root unfolded, each
+  ancestor showing its children as one line each (the work around); the focus unfolded, its latest children in full (the working
+  memory, whatever their activation); then every shown node or entry whose priority is above the threshold `τ` is unfolded or shown
+  in full, recursively. Size follows from the structure (at most `SPAN` children per unfolded node) and from what is active, not
+  from a budget; if an input would exceed the model's real limit, `τ` is raised for that input and the event is logged (a safety
+  limit, checked against how often it fires).
+- **Holds for a focus**: every hold scoped to a node on its path and to the root, and the object holds closest in meaning to the
+  focus when there are many; always in the user's words, at any distance.
+- **The overview for placing a message**: the nodes above `τ` given the recent conversation as the context of spread (what is
+  being worked on), plus the nodes closest in meaning to the message (candidates for scale and attention), each with its path,
+  state and folded form; what each node waits for the user to answer.
+- **Recent conversation**: the last turns of the main conversation in original text, whatever node they belong to.
+- Any node or entry can be unfolded by its id: by the user on the page, by a judgment (a signal in its output), by an executor (it
+  asks; the return's fold passes it on, 5.2). Every unfolding on request is a use.
+
+The dispatch entry records the cut it was built from (each node and entry: unfolded, folded, one line, in full, short form; the
+holds given); the page shows it.
 
 ## 5. Flow
 
-**A user message**
-1. *Assign* (a call): which branch each part of the message belongs to - an existing branch, a new branch (title, purpose, parent),
-   or CTM itself (a question about memory, a remark to CTM) - and what to do with it: send it to the branch's sub conversation,
-   answer from memory, look without changing anything (a question about the current state of a project: a read-only sub
-   conversation), ask the user first, or stop or pause a branch. A new branch gets its working directory from the message, else
-   from its parent.
-2. Code records the assignment facts and dispatches: the branch's sub conversation if it has one and the branch continues
-   (otherwise a new one); the input is the user's words of this part plus the unfolded branch for a new sub conversation, or the
-   entries it has not seen yet for a reused one. Code says in the main conversation where it went.
-3. *Answer* (a call, only when a part is for CTM): from the outline and the unfolded branches the question concerns.
-4. *Rules* (a call, after dispatch, off the waiting path): what in the message is to be pinned, at which scope, and what it
-   replaces.
+### 5.1 A user message
 
-**A sub conversation returns**
-1. The reply is recorded as a `return` entry assigned to the branch.
-2. *Fold* (a call): the summary of this episode, whether it is finished, blocked, asks the user something or needs a decision, what
-   the user should be told, and the findings to keep (locations, environment, decisions the user took). Findings reported by a sub
-   conversation are kept as reported, never as the user's words.
-3. Code records the `fold` fact, updates the branch's state, relays to the user; a sub conversation that stopped within its
-   task without needing the user is told to continue.
+1. Recorded first (a failed handling can be repeated).
+2. *Place* (a call, on the waiting path): for each part of the message - into which node (any depth), or a new node under which
+   node (title, purpose); what to do (send to an executor, answer from memory, look without changing anything, ask the user first,
+   stop or pause); whether to start a fresh executor; whether the words set, change or withdraw something that keeps holding (a
+   signal); whether two nodes it sees are one work (a merge proposal); and, when it cannot decide without seeing inside a node,
+   which nodes to unfold (one more call with them unfolded; at most two).
+3. Code records `place` (and `node` for a new one) and dispatches: the executor attached to the nearest node on the path that has a
+   live one continues (its session holds that subtree's work), unless *place* said fresh or that node is finished or abandoned;
+   otherwise a new executor is attached to the node where the words were placed. A new executor gets the cut around its node, the
+   holds, the recent conversation and the words; a continuing one gets the words, the holds when they changed since its last input,
+   corrections, and what was said elsewhere since. One modifying executor per working directory.
+4. *Holds* (a call, after dispatch, only when *place* signalled it): which words keep holding, for which scope (a node on the path,
+   the root, an object), replacing or withdrawing which holds in force.
+5. *Answer* (a call, only for parts meant for CTM): from the cut around the nodes the question concerns; it may ask to unfold nodes
+   (one more call); it cites the ids it rests on. Not found in the record: a read-only look by an executor.
 
-**Structure** (a call, from time to time and when a level gets new branches): grouping under Goals, parents, renames. A merge,
-marking a branch done or abandoned, and a move across Goals are proposals the user confirms; the other changes are applied and
-listed with an undo.
+### 5.2 An executor returns
+
+1. Recorded as a `return` placed in the executor's node.
+2. *Fold the return* (a call, on the path of what the user sees): the return's short form; whether it is finished, blocked, asks the
+   user something, needs a decision, or asks for earlier material (ids, or what it needs described - code passes it the unfolded
+   nodes and continues it, no other call); what the user is told. Findings reported by an executor are kept as reported, never as
+   the user's words. An executor's question the user's words already settle is answered for the user (*proxy*, which cites what it
+   rests on); irreversible actions need the user's explicit words.
+3. Code records the fold, relays, continues an executor that stopped within its task (at most `MAX_CONTINUES`).
+4. *Fold the node* (a call, in the background, after the relay; returns arriving meanwhile are folded together): the node's new
+   folded form from its children's forms; when its ungrouped children exceed `SPAN`, or a part of them clearly forms a unit, the
+   groups (children, title); whether the change matters to the parent. Ancestors marked stale are refolded when a view needs their
+   folded form, or in the background when idle - each refold reads only its own children, so each is bounded.
+
+Refolding is from the children, never by editing the node's previous folded form, so summaries are not summaries of summaries
+of themselves; holds, which do not pass through folds, carry the requirements at any depth.
+
+### 5.3 Structure
+
+No periodic structure step. Nodes appear when *place* opens them and when a node's fold groups its children. Automatic changes
+only add structure (a new node, a new group of ungrouped children); they never regroup existing groups, move nodes or merge them -
+those are the user's operations on the page or proposals (*place* signals that two nodes are one; the user confirms). Every change
+is a fact with an undo, listed where it happened.
 
 ## 6. Recovery
 
-Because the index is a set of replaceable facts over an unchanged record:
-- every change CTM makes to the organization is listed in the main conversation with an undo;
-- an entry can be reassigned to another branch; the branch views and the next inputs follow at once;
-- a replaced rule can be restored (a `retract` of the replacement);
-- a branch can be returned to its state before a given message (the facts after it, for that branch, are retracted);
-- after a correction, the branch's sub conversation receives what changed (rules no longer in force, a decision restored, an entry
-  that was not for it); or a new sub conversation starts from the corrected branch;
-- every sub conversation a branch has used stays listed and can be opened in pi directly.
+- Every change CTM makes to the tree is shown with an undo; the user can move an entry or a node, group, ungroup, merge, retitle.
+- After a correction the executors affected are told (a message that was not for them, a new path, holds no longer in force), at
+  once when working, else with their next input; or a fresh executor starts from the corrected tree.
+- A node can be returned to its state before a given message: the facts after it within its subtree are retracted.
+- Folds and groups are rebuilt from the record when the prompts or models improve: the index of the past improves with them.
+- Every executor a node has used stays listed and can be opened in pi directly; backups, retry and release as before.
 
 ## 7. Scenarios
 
-- **S1 Go on with the current work**: assign → the current branch; its sub conversation gets the words; nothing else changes.
-- **S2 Back to a work from last week, in passing**: the recent conversation does not contain it; assign finds it in the outline
-  (L0 titles of all branches, L1 cards near the focus); a new sub conversation starts from the unfolded branch, whose earlier
-  episodes appear as folds and whose pinned rules are in front.
-- **S3 Wrong assignment**: the user moves the message; the reassignment replaces the fact; the wrong branch's sub conversation is
-  told the message was not for it; the right branch's sub conversation receives it.
-- **S4 A return while the user talks about something else**: it is folded into its branch; the main conversation shows a short
-  relay; the outline changes for the next call only.
-- **S5 A global rule changed inside a branch**: rules pins it at global scope, replacing the old one; every sub conversation
-  receives the new rule with its next input.
-- **S6 A finished branch reopened**: its old sub conversation's scene may have changed; assign says to start a new one; the new
-  one gets the unfolded branch, so nothing learned is lost.
+- **S1 Go on with the current work**: *place* → the focus node; its executor continues with the words. After the return: the fold
+  of the return, the relay, then the node's fold in the background.
+- **S2 Back to a work from last week, in passing**: not in the recent conversation; *place* finds it among the candidates closest in
+  meaning (deep in the tree, shown with its path); a new executor gets the cut around it: the path, the node unfolded, its active
+  parts unfolded further, its holds in full.
+- **S3 Wrong placement**: the user moves the message; the wrong node's executor is told; the right node receives the words.
+- **S4 A return while the user talks about something else**: folded and relayed; the node's fold follows in the background.
+- **S5 "From now on, for the whole project, ..." said deep inside it**: *place* signals a hold; *holds* scopes it to the project's
+  node on the path, replacing an older one; every executor in that subtree gets it with its next input.
+- **S6 A finished node reopened**: a fresh executor starts (its old session's scene may have changed) from the cut around it.
+- **S7 A work of thousands of messages**: its children were grouped level by level as they grew; a new executor sees the path, the
+  latest episodes in full, the parts above the threshold unfolded and the rest as folded forms and titles; the decision taken two
+  months ago is in the folded form of the part where it was taken (folded forms keep what holds now, with sources), and the
+  executor can ask for that part.
+- **S8 A group is wrong** (it mixes two things): the user ungroups or moves children on the page; the next fold groups only what is
+  ungrouped; nothing regroups the user's arrangement.
+- **S9 The user alternates between two parts of one work**: grouping is by meaning, so the alternating messages end in two nodes.
+- **S10 An executor needs something from long ago**: it says so in its reply; the fold of the return names it; code unfolds the nodes
+  and continues the executor; the unfolding is a use, so the material stays at hand while it is used.
+- **S11 Hundreds of top-level works**: the root is a node like any other; its children are grouped when they exceed `SPAN`, so
+  larger works emerge without a Goal type.
+- **S12 A question about something old**: *answer* starts from the candidates closest in meaning and the active nodes, unfolds what
+  it needs, cites what it used.
 
-## 8. Evaluation
+## 7a. Parameters
+
+Set by measurement on data not used before, not by reasoning alone: `SPAN` (start at 12: a node's children must be readable at once
+and bound every fold's input), `τ` (the activation threshold), the decay 0.5 (ACT-R's usual value), the weights of spread. The
+models per judgment as measured (the first version's: place and fold `gemini-4-argon`, holds and answer `gemini-3.8-flash`).
+
+## 7b. Evaluation plan
+
+Blocks of this design, each on windows not used before, with labels agreed by two annotators and from hindsight (what the user and
+the executors needed later):
+
+1. *Place*: the agreed existing and new works and pairs kept apart or together, against the first version (assign candidate C).
+2. *Fold the node*: whether the groups match the units the annotators see (pairs in the same group), and whether every claim of a
+   folded form is supported by its children.
+3. *Delivery over long works*: the works of more than 75 messages; what later replies needed from far back (decisions, rejected
+   approaches, state, requirements), in the cut given to a new executor - against the first version and ctm2.
+4. *Activation*: offline, without model calls: whether `base + spread` predicts which earlier nodes and entries are needed next
+   better than distance alone. Activation drives the cut only if it does.
+5. *Holds*: the reach test (the same node soon and long after, another node touching the object, an unrelated node) against the
+   first version; how often *place* fails to signal a hold the annotators agree on.
+6. Cost: calls, tokens and waiting per message with its reply, background calls per return.
+
+## 8. Results of the first version (one level of folds below typed works)
+
+The first version kept a tree of works (goal or task) and, inside each, a flat series of episodes folded once and shown at a resolution falling with distance. Its evaluations follow; they are the baseline of 7b.
+
+### Method
 
 Before runtime use: replay a window of real, interleaved history (user messages and the replies that were given) through the main
 conversation, and at sampled messages compare what the next reply actually used (two judges, from hindsight) against the folded
