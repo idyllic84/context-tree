@@ -49,8 +49,8 @@ class FoldApp:
                                    on_exit=lambda sid, code: self.later(lambda: self._exited(sid, code)), pi_command=pi_command)
         vec = None
         if embed:
-            from context_tree.pilot.vectors import VectorCache
-            vec = VectorCache(self.root / 'vectors.sqlite').embed       # embeddings, cached on disk (recall by meaning)
+            from .vectors import Vectors
+            vec = Vectors(self.root / 'vectors.sqlite').embed           # embeddings, cached on disk (recall by meaning)
         self.flow = Fold(self.mem, self.subs, models=models, embed=vec)
         st = self.root / 'state.json'
         if st.exists(): self.flow.current = json.loads(st.read_text(encoding='utf-8')).get('current')
@@ -286,11 +286,12 @@ class FoldApp:
         base = R.base_levels(m)
         working = set(self.subs.working()) if hasattr(self.subs, 'working') else set()
         out = []
+        parts = R.visible_counts(m)
         for k, n in m.nodes().items():
             if n.get('status') == 'merged': continue
             f = m.fold(k) or {}
             out.append({'id': k, 'parent': n.get('parent'), 'title': n.get('title'), 'status': n.get('status'),
-                        'heat': round(base.get(k, -10), 2), 'last': m.last_entry_at(k), 'parts': len(R.visible_children(m, k)),
+                        'heat': round(base.get(k, -10), 2), 'last': m.last_entry_at(k), 'parts': parts.get(k, 0),
                         'folded': bool(f), 'state': f.get('state'), 'folding': k in self.fold_pending,
                         'working': any(s['id'] in working for s in m.subs(k)), 'waiting': any(s.get('state') == 'waiting' for s in m.subs(k))})
         return {'current': self.flow.current, 'nodes': out}

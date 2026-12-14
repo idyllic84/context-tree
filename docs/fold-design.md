@@ -430,6 +430,12 @@ and made the placement index and the tree's children be rebuilt from every fact.
 new fact (checked against a fresh read after each of 400 random operations, retractions and batches included), and grouping
 commits once per round: grouping the same 19,335 parts with a stand-in judgment took 404 s before and 30 s after.
 
+**First real use (2026-12-14).** The first message after the import took 129 s, 17 s of it model calls: recall compared the
+latest 400 entries of every entry point by meaning (1,500 new embeddings), the vectors were held as lists of Python floats and
+converted on every comparison, and each refresh of the page counted the parts of 4,267 nodes one query at a time, holding the
+worker. Now vectors are unit float32 arrays in a bounded cache, only the first three entry points are searched inside (their
+latest 80 entries), and the page's counts come from one pass: the same message takes 5.7 s of code the first time, 2.9 s after.
+
 ## 8a. Decisions carried over from ctm2
 
 Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured
@@ -468,6 +474,7 @@ is in the Git history (until commit `3cf6dad`).
 | `flow.py` | A user message (recorded first, then placed - with up to two looks inside nodes - sent, answered or asked about; holds only when place signals them); an executor's return (short form, relay, continue, the earlier material it asks for, proxy); folding and grouping in three steps (prepare, call, apply) so the call can run off the worker; corrections (move an entry or a node, merge, dissolve, undo) |
 | `runtime.py` | Executors as pi RPC sessions; one modifying executor per working directory |
 | `report.py` | The usage report from `events.jsonl`: waiting time, model use per role, background folds, corrections by kind |
+| `vectors.py` | Embeddings for recall by meaning: unit float32 vectors in a bounded memory cache, float32 blobs on disk (the pilot's cache format, so it is reused); a matrix per call |
 | `importer.py` | `python -m context_tree.fold.importer --ctm <ctm2 directory> --root <fold directory>`: ctm2's works, messages, replies and rules in force imported (read only), long nodes grouped in parallel rounds, the imported nodes folded bottom up |
 | `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: the tree with each node's activation; the conversation; a node's page (its folded form in three parts, what holds there, executors, how it was organized, with undo of a batch as a whole); the memory as an agent got it (the last input's sections and sizes, how holds were chosen, the cut as a tree to open level by level with each node and entry marked as it appeared, what came from elsewhere; what the executor has from all its inputs, or the last input only) |
 

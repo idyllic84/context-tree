@@ -140,6 +140,7 @@ class Recall:
 
 # ---- rendering ---------------------------------------------------------------------------------------------------------------
 WHO = {'user': 'user', 'ctm': 'CTM', 'return': 'agent', 'note': 'note', 'dispatch': 'input'}
+INSIDE_RECENT = 80        # entries compared by meaning inside an entry point: its latest ones
 
 
 def mark(shown, key, level):
@@ -199,6 +200,20 @@ def folded(mem, nid, indent=''):
 def shows(e):
     """Entries a reader sees: not inputs (built from the rest), not relays (they repeat their returns), not routing lines."""
     return bool(e) and e['kind'] != 'dispatch' and not e.get('relay') and not e.get('route')
+
+
+def visible_counts(mem):
+    """node -> how many children a reader sees, for every node in one pass (the page's tree)."""
+    idx = mem._index()[0]
+    hidden = {i for i, k, meta in mem.db.execute('select id, kind, meta from entries').fetchall()
+              if k == 'dispatch' or '"relay": true' in meta or '"route": true' in meta}
+    out = {}
+    for nid, n in mem.nodes().items():
+        p = n.get('parent')
+        if n.get('status') != 'merged': out[p] = out.get(p, 0) + 1
+    for nid, es in idx.items():
+        out[nid] = out.get(nid, 0) + sum(1 for e in es if e not in hidden)
+    return out
 
 
 def visible_children(mem, nid):
@@ -289,14 +304,15 @@ def cut(mem, focus, r, *, shown=None):
     if pts:
         out.append('')
         out.append('(also recalled: other work this may relate to)')
-        for nid, _ in pts:
+        for k_, (nid, _) in enumerate(pts):
             mark(shown, nid, 'folded')
             above = mem.path(nid)[1:]
             if above: out.append(f"under {path_text(mem, above[0])}:")
             out.append(folded(mem, nid))
-            ents = [e for x in mem.subtree(nid) for e in mem.node_entries(x, kinds=('user', 'return'))]
-            if ents and r.embed and r.p['inside']:
-                sims = r.similarity({f"#{e['id']}": entry_text(mem, e) for e in ents[-400:]})
+            if r.embed and r.p['inside'] and k_ < 3:        # inside the first entry points: the latest parts closest in meaning
+                ids = sorted(e for x in mem.subtree(nid) for e in mem.entry_ids(x))[-INSIDE_RECENT:]
+                ents = [e for e in mem.entries(ids=ids, kinds=('user', 'return'))]
+                sims = r.similarity({f"#{e['id']}": entry_text(mem, e) for e in ents})
                 best = sorted(((s, k) for k, s in sims.items() if s - r.p['sim0'] > 0.15), reverse=True)[:r.p['inside']]
                 for _, k in best:
                     e = mem.entry(int(k[1:]))
