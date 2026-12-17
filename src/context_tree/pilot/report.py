@@ -52,7 +52,7 @@ def _pct(xs, q):
     return xs[min(len(xs) - 1, int(q * len(xs)))] if xs else 0
 
 
-def report(root, since=None, judge=False, model='gemini-3.8-flash'):
+def report(root, since=None, judge=False, model='gemini-4-hydrogen'):
     root = Path(root)
     t0 = datetime.datetime.fromisoformat(since).timestamp() if since else 0
     ev = [e for e in _read(root / 'events.jsonl') if _t(e) >= t0]

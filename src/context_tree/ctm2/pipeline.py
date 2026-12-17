@@ -50,8 +50,8 @@ from concurrent.futures import ThreadPoolExecutor as _TPE
 _POOL = _TPE(4)
 
 class CTM:
-    def __init__(self, store, *, model='gemini-4-argon', light_model='gemini-3.8-flash', memory_model='gemini-3.8-flash',
-                 control_model='gemini-3.8-flash', recent_hours=X.RECENT_HOURS,
+    def __init__(self, store, *, model='gemini-4-carbon', light_model='gemini-4-hydrogen', memory_model='gemini-4-hydrogen',
+                 control_model='gemini-4-hydrogen', recent_hours=X.RECENT_HOURS,
                  maintain_every=None, answer_queries=False,
                  user_understanding=None, use_planner=True, embed=None):
         self.store, self.model, self.recent_hours = store, model, recent_hours

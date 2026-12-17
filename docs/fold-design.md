@@ -436,6 +436,13 @@ converted on every comparison, and each refresh of the page counted the parts of
 worker. Now vectors are unit float32 arrays in a bounded cache, only the first three entry points are searched inside (their
 latest 80 entries), and the page's counts come from one pass: the same message takes 5.7 s of code the first time, 2.9 s after.
 
+**Models replaced (2026-12-17).** `gemini-4-argon` and `gemini-3.8-flash` were withdrawn; every call failed. Placement was
+replayed on the first 15 and 14 messages of c2410 and c725 with six candidates (no sol models; terra is a judge). Only
+`gemini-4-carbon` placed all agreed continuations of existing work as argon did (6/6); hydrogen, neon, mai-code-2-flash and
+grok-4.7 put four of them into an unrelated work (2/6), gpt-6-luna all six elsewhere. On new work carbon opened 10/12 (hydrogen
+and mai-code-2-flash 12/12, argon 3/12 on this prefix) but split some of one work into several nodes. Adopted, pending block
+evaluations: carbon for place, the folds and grouping (waiting about 15 s, argon 8.5 s), hydrogen for holds and answers.
+
 ## 8a. Decisions carried over from ctm2
 
 Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured

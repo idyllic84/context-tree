@@ -24,8 +24,8 @@ ACTIVE = ('new', 'working', 'waiting', 'idle', 'interrupted')
 CLOSED = ('finished', 'abandoned', 'merged')
 GROUP_BATCH = 3 * R.SPAN   # parts read by one grouping call at most (oldest first)
 HOLDS_SHOWN = 30           # holds in force shown to the holds judgment: the closest in meaning when there are more
-MODELS = {'place': 'gemini-4-argon', 'fold': 'gemini-4-argon', 'fold_node': 'gemini-4-argon', 'group': 'gemini-4-argon',
-          'holds': 'gemini-3.8-flash', 'answer': 'gemini-3.8-flash'}
+MODELS = {'place': 'gemini-4-carbon', 'fold': 'gemini-4-carbon', 'fold_node': 'gemini-4-carbon', 'group': 'gemini-4-carbon',
+          'holds': 'gemini-4-hydrogen', 'answer': 'gemini-4-hydrogen'}   # gemini-4-argon and gemini-3.8-flash were withdrawn (2026-12)
 
 
 class Fold:

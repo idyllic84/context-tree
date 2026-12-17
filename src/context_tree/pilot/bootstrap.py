@@ -34,7 +34,7 @@ from context_tree.ctm2 import lifecycle as L, candidates as K, documents as D, r
 CV_DB = os.environ.get('CONTEXT_TREE_HISTORY_DB', '')     # an archive of earlier sessions (ClaudeViewer's local.db); optional
 CV_LIB = os.environ.get('CONTEXT_TREE_HISTORY_LIB', '')   # the directory holding its `codec` module
 PI_SESSIONS = Path.home() / '.pi' / 'agent' / 'sessions'
-MODEL = 'gemini-4-argon'
+MODEL = 'gemini-4-carbon'
 CHUNK = 80
 WRITE_TOOLS = set(D.WRITE_TOOLS) | {'MultiEdit', 'NotebookEdit', 'copilot_insertEdit', 'copilot_editFile', 'apply_patch'}
 PROBE = re.compile(r'^(reply (with )?exact|use the bash tool|prompt_|hi$|what model'
