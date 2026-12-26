@@ -146,11 +146,11 @@ def chat(system: str, user: str, model: str | None = None, timeout: int = 180,
           no_content_timeout: int = 45,
           idle_content_timeout: int = 20, *, stage: str | None = None,
           reasoning_effort: str | None = None, max_output_tokens: int | None = None,
-          response_schema: dict | None = None) -> dict:
+          response_schema: dict | None = None, allow_sol: bool = False) -> dict:
     configured_model = STAGE_MODELS.get(stage, MODEL_SMART)
     model = model or configured_model
-    if re.search(r'(^|[-_.])sol($|[-_.:])', model or '') and os.environ.get('CONTEXT_TREE_ALLOW_SOL_JUDGE') != '1':
-        # user decision 2026-11-03: no sol models in this project; 2026-11-09: sol allowed only as an evaluation judge on request
+    if re.search(r'(^|[-_.])sol($|[-_.:])', model or '') and not allow_sol and os.environ.get('CONTEXT_TREE_ALLOW_SOL_JUDGE') != '1':
+        # no sol models by default (2026-11-03); allowed as a judge on request (2026-11-09) and explicitly for fold offline knowledge consolidation (2026-12-26)
         raise ValueError(f'model {model!r} is not used in this project (sol models are excluded)')
     if reasoning_effort is None and model == configured_model:
         reasoning_effort = STAGE_EFFORTS.get(stage)

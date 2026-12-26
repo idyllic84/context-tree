@@ -242,8 +242,7 @@ class Memory:
         created = {f['subject'] for f in facts if f['kind'] == 'node' and f['replaces'] is None}
         later = [f for f in self.current('node') if f['subject'] in created] + \
                 [f for f in self.current('place') if f['data'].get('node') in created]
-        live = self._current_ids()
-        todo = {f['id']: f for f in facts if f['id'] in live and f['kind'] != 'retract'}
+        todo = {f['id']: f for f in facts if f['kind'] != 'retract'}
         todo.update({f['id']: f for f in later})
         done = []
         for fid in sorted(todo, reverse=True):
@@ -426,3 +425,32 @@ class Memory:
         data.update(changes)
         self.add_fact('sub', sid, data, source=source, at=at, replaces=old['id'] if old else None)
         return sid
+
+    # ---- knowledge pages (second, subject-oriented index) ------------------------------------------------------------------
+    def page(self, slug, *, at=None):
+        if not slug: return None
+        f = self.one('page', slug, at=at)
+        return dict(f['data'], slug=f['subject'], fact=f['id'], source=f['source'], at=f['at']) if f else None
+
+    def pages(self, *, at=None, include_archived=False):
+        out = {}
+        for f in self.current('page', at=at):
+            if not include_archived and f['data'].get('status') == 'archived': continue
+            out[f['subject']] = dict(f['data'], slug=f['subject'], fact=f['id'], source=f['source'], at=f['at'])
+        return out
+
+    def set_page(self, slug, data, *, source='ctm', at=None, batch=None):
+        old = self.one('page', slug)
+        merged = dict({k: v for k, v in old['data'].items() if k != 'batch'} if old else {'status': 'active', 'sources': [], 'cues': []})
+        merged.update(data)
+        return self.add_fact('page', slug, merged, source=source, at=at, replaces=old['id'] if old else None, batch=batch)
+
+    def dream_cursor(self):
+        """node id -> latest fold fact id already consolidated into knowledge pages."""
+        f = self.one('dream', 'cursor')
+        return dict(f['data'].get('folded_facts') or {}) if f else {}
+
+    def set_dream_cursor(self, folded_facts, *, source='ctm', at=None, batch=None):
+        old = self.one('dream', 'cursor')
+        return self.add_fact('dream', 'cursor', {'folded_facts': dict(folded_facts)}, source=source, at=at,
+                             replaces=old['id'] if old else None, batch=batch)

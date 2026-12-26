@@ -17,6 +17,7 @@ from pathlib import Path
 from context_tree.ctm2 import model as MD
 
 from . import judge as J
+from . import knowledge as K
 from . import recall as R
 from . import views as V
 from .flow import Fold
@@ -26,8 +27,8 @@ from .runtime import PiSubs
 RESUME = ('Continue. (Your previous round was cut off before you finished: CTM stopped while you were working. '
           'First check what was already done - files, commands, state - then go on from there.)')
 BACKUP_KEEP, BACKUP_EVERY = 14, 24 * 3600
-RANK = {'words': 9, 'full': 8, 'own reply': 8, 'hold': 8, 'focus': 7, 'unfolded': 7, 'short': 5, 'folded': 5, 'recent': 4,
-        'path': 3, 'line': 2, 'counted': 1}
+RANK = {'words': 9, 'full': 8, 'own reply': 8, 'hold': 8, 'focus': 7, 'unfolded': 7, 'knowledge': 7, 'short': 5, 'folded': 5,
+        'recent': 4, 'path': 3, 'line': 2, 'counted': 1}
 
 
 def direct_command(cwd, session_file):
@@ -36,12 +37,14 @@ def direct_command(cwd, session_file):
 
 
 class FoldApp:
-    def __init__(self, root, *, pi_command=None, models=None, subs=None, embed=True):
+    def __init__(self, root, *, pi_command=None, models=None, subs=None, embed=True, auto_dream=True):
         self.root = Path(root); self.root.mkdir(parents=True, exist_ok=True)
         (self.root / 'backups').mkdir(exist_ok=True)
         self.mem = Memory(str(self.root / 'fold.sqlite'))
         self.subscribers, self.jobs, self.closing, self.last_backup = [], queue.Queue(), False, 0.0
         self.folds, self.fold_pending = queue.Queue(), set()
+        self.dream_q, self.dreaming, self.auto_dream = queue.Queue(), False, auto_dream
+        self.dream_model = (models or {}).get('dream') or K.DREAM_MODEL
         self._events = open(self.root / 'events.jsonl', 'a', encoding='utf-8')   # timing, model use and corrections (report.py)
         self._backup('start')
         self.subs = subs or PiSubs(self.root, session_file=lambda sid: (self.mem.sub(sid) or {}).get('session_file'),
@@ -55,8 +58,10 @@ class FoldApp:
         st = self.root / 'state.json'
         if st.exists(): self.flow.current = json.loads(st.read_text(encoding='utf-8')).get('current')
         self._recover()
+        if self.mem.pages(): K.sync_files(self.mem, self.root)          # keep <root>/knowledge/ mirror in sync
         threading.Thread(target=self._work, daemon=True).start()
         threading.Thread(target=self._folder, daemon=True).start()
+        threading.Thread(target=self._dreamer, daemon=True).start()
         threading.Thread(target=self._timer, daemon=True).start()
 
     # ---- the worker -------------------------------------------------------------------------------------------------------
@@ -122,10 +127,40 @@ class FoldApp:
                     parent = self.call(lambda: f.apply_fold(nid, p, out))
                 self.record('fold', node=nid, groups=groups, parent=parent, seconds=round(time.time() - t0, 1), usage=self._usage(u0))
                 if parent: self.schedule_fold(parent)
+                if self.auto_dream: self.schedule_dream(force=False)
             except Exception as e:
                 self.record('fold', node=nid, failed=repr(e), seconds=round(time.time() - t0, 1), usage=self._usage(u0))
             finally:
                 self.fold_pending.discard(nid)
+                self.publish({'type': 'changed'})
+
+    # ---- offline knowledge consolidation ("dreaming") in the background ------------------------------------------------------
+    def schedule_dream(self, *, force=False):
+        if self.dreaming or self.closing: return False
+        if not force:
+            n = self.call(lambda: len(K.unconsolidated(self.mem)))
+            if n < K.DREAM_AFTER or n > K.DREAM_BATCH: return False  # large initial backlogs are consolidated on demand / CLI
+        self.dreaming = True
+        self.dream_q.put(True)
+        self.publish({'type': 'changed'})
+        return True
+
+    def _dreamer(self):
+        while not self.closing:
+            go = self.dream_q.get()
+            if go is None: break
+            u0, t0 = len(MD.USAGE), time.time()
+            try:
+                todo = self.call(lambda: K.unconsolidated(self.mem))
+                chunk = todo[:K.DREAM_BATCH]
+                res = K.run_pass(self.mem, chunk, root=self.root, model=self.dream_model, call=self.call)
+                self.record('dream', works=res['works'], pages=res['pages'], patched=res['patched'],
+                            lint_issues=res['lint_issues'], errors=res['errors'],
+                            seconds=round(time.time() - t0, 1), usage=self._usage(u0))
+            except Exception as e:
+                self.record('dream', failed=repr(e), seconds=round(time.time() - t0, 1), usage=self._usage(u0))
+            finally:
+                self.dreaming = False
                 self.publish({'type': 'changed'})
 
     def _fold_what_was_read(self, eid):
@@ -228,9 +263,25 @@ class FoldApp:
         if name == 'ungroup':
             return f.ungroup(kw['id'])
         if name == 'undo':
-            return {'undone': f.undo(int(kw['fact']))}
+            out = {'undone': f.undo(int(kw['fact']))}
+            if m.pages(include_archived=True): K.sync_files(m, self.root)
+            return out
         if name == 'restore':                        # undo an undo
-            return {'fact': m.restore(int(kw['fact']), source='user')}
+            out = {'fact': m.restore(int(kw['fact']), source='user')}
+            if m.pages(include_archived=True): K.sync_files(m, self.root)
+            return out
+        if name == 'dream':                          # manually trigger one offline consolidation batch
+            if self.dreaming: return {'queued': False, 'reason': 'already consolidating'}
+            if not K.unconsolidated(m): return {'queued': False, 'reason': 'nothing new to consolidate'}
+            self.dreaming = True
+            self.dream_q.put(True)
+            return {'queued': True}
+        if name == 'archive_page':
+            slug = kw.get('slug') or ''
+            if not m.page(slug): return {'error': 'no such page'}
+            fid = m.set_page(slug, {'status': 'archived'}, source='user')
+            K.sync_files(m, self.root)
+            return {'archived': slug, 'fact': fid}
         if name == 'node':                           # the user edits a node: title, purpose, status, working directory; or a new one
             ch = {k: kw[k] for k in ('title', 'purpose', 'status', 'working_dir') if k in kw}
             if not kw.get('id'): ch['parent'] = kw.get('parent') or None
@@ -356,6 +407,9 @@ class FoldApp:
             elif k.startswith('H'):
                 h = m.one('hold', k)
                 if h: elsewhere.append({'id': k, 'title': h['data'].get('text'), 'has': v, 'last': lv.get(k), 'hold': True})
+            elif k.startswith('K:'):
+                p = m.page(k[2:])
+                if p: elsewhere.append({'id': k, 'slug': k[2:], 'title': p.get('title') or k[2:], 'has': v, 'last': lv.get(k), 'knowledge': True})
         return {'node': {'id': nid, 'title': n.get('title')},
                 'sent': {'entry': last['id'], 'at': last['at'], 'sub': last.get('sub'), 'new': last.get('new'), 'chars': len(last['text']),
                          'sections': (last.get('shown') or {}).get('_sections'), 'holds': (last.get('shown') or {}).get('_holds')
@@ -379,16 +433,41 @@ class FoldApp:
                             'short': (m.fold(e['id']) or {}).get('done') if e['kind'] == 'return' else None})
         return {'node': nid, 'children': out}
 
+    def knowledge(self):
+        m = self.mem
+        pages = []
+        for slug, p in sorted(m.pages().items(), key=lambda kv: -(kv[1].get('at') or 0)):
+            pages.append({'slug': slug, 'title': p.get('title') or slug, 'when_to_read': p.get('when_to_read') or '',
+                          'summary': p.get('summary') or '', 'sources': len(p.get('sources') or []),
+                          'chars': len(p.get('markdown') or ''), 'at': p.get('at')})
+        return {'dreaming': self.dreaming, 'unconsolidated': len(K.unconsolidated(m)), 'pages': pages}
+
+    def knowledge_page(self, slug):
+        m = self.mem
+        p = m.page(slug)
+        if not p: return {'error': 'no such knowledge page'}
+        sources = [{'id': x, 'title': (m.node(x) or {}).get('title') or x} for x in p.get('sources') or [] if m.node(x)]
+        live = m._current_ids()
+        hist = []
+        for f in reversed(m.history('page', slug)):
+            d = f['data']
+            hist.append({'fact': f['id'], 'at': f['at'], 'source': f['source'], 'batch': d.get('batch'),
+                         'current': f['id'] in live, 'status': d.get('status', 'active'),
+                         'chars': len(d.get('markdown') or ''), 'changes': d.get('changes') or []})
+        return {'page': p, 'sources': sources, 'history': hist}
+
     def entry_text(self, eid):
         e = self.mem.entry(int(str(eid).lstrip('#')))
         return {'id': e['id'], 'kind': e['kind'], 'text': e['text']} if e else {'error': 'no such entry'}
 
     def status(self):
-        return {'working': self.subs.working() if hasattr(self.subs, 'working') else [], 'folding': sorted(self.fold_pending)}
+        return {'working': self.subs.working() if hasattr(self.subs, 'working') else [],
+                'folding': sorted(self.fold_pending), 'dreaming': self.dreaming}
 
     def shutdown(self):
         self.closing = True
         self.folds.put(None)
+        self.dream_q.put(None)
         try: self.subs.close()
         except Exception: pass
         try: self.call(lambda: self.mem.commit(), timeout=30)

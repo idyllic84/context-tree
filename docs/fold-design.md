@@ -144,7 +144,25 @@ Append-only, each with time, source (`user`, `ctm`, `sub`) and optionally the fa
 | `hold` | a hold with its scope and the entries that ground it |
 | `use` | a use of a node or entry (kind and time), for activation |
 | `sub` | an executor: its node, session file, state, the last entry it has seen, notices to give it |
+| `page` | a compiled knowledge page (slug, title, when to read, summary, cues, Markdown body, source nodes, status): a second, subject-oriented index over the same record (3.7) |
+| `dream` | the consolidation cursor: which node folds have been consolidated into knowledge pages |
 | `retract` | undoes the fact it names; a retract of a retract restores |
+
+### 3.7 Knowledge pages (a second, subject-oriented index)
+
+The fold tree is work-oriented (episodic): good for continuing one piece of work, weak when durable knowledge about the same
+system, service, protocol, billing/ops mechanism or recurring practice is scattered across dozens of finished works. Over the
+exact same append-only record, CTM-Fold maintains a second, derived index: **compiled knowledge pages** (the LLM Wiki / living
+knowledge-page pattern), stored as `page` facts (so every revision is versioned and undoable) and mirrored onto disk as plain
+Markdown files under `<root>/knowledge/` (`<slug>.md`, `index.md`, `log.md`).
+
+- **Derived and rebuildable.** Every concrete claim carries its source IDs (`[N..]` / `[H..]`) and its authority/verification
+  tag (`[user]`, `[verified]`, `[reported]`). Deleting any file or retracting any `page` fact loses no record; pages can always
+  be rebuilt from the record and the fold tree.
+- **Evolution, not overwrite.** Consolidation explicitly distinguishes `extends` (new details coexisting with earlier ones) from
+  `updates` (newer work changes, corrects or overturns an earlier design, config or decision): the current section states only
+  what holds now, and the replaced claim is moved to `## Superseded / History` with its absolute date (`YYYY-MM-DD`) and what
+  replaced it. Pure one-off chores (cloning a repo, checking one commit, deleting temporary files) are skipped.
 
 ## 4. Views: a cut through the tree
 
@@ -169,6 +187,10 @@ one line.
   limit, `τ` is raised for that input and the event is logged (a safety limit, checked against how often it fires).
 - **Holds for a focus**: every hold scoped to a node on its path and to the root, and the object holds closest in meaning to the
   focus when there are many; always in the user's words, at any distance.
+- **Relevant knowledge pages**: pages closest in meaning to the work or question (by embeddings over title, `when_to_read`, cues
+  and summary; without embeddings, the latest pages - never keyword fallbacks). A new executor gets the top relevant pages (in
+  full when compact, else their summary and section headings, plus the page index; it can ask `NEED: [[slug]]` for the full page).
+  *Answer* gets the top relevant pages in full and the index, and can ask to unfold any `[[slug]]`.
 - **The overview for placing a message**: the same recall, with the message and the recent conversation as cues and the last
   focus as working memory: the candidate nodes with their paths, states and folded forms; what each node waits for the user to answer.
 - **Recent conversation**: the last turns of the main conversation in original text, whatever node they belong to.
@@ -224,6 +246,25 @@ No periodic structure step. Nodes appear when *place* opens them and when a node
 only add structure (a new node, a new group of ungrouped children); they never regroup existing groups, move nodes or merge them -
 those are the user's operations on the page or proposals (*place* signals that two nodes are one; the user confirms). Every change
 is a fact with an undo, listed where it happened.
+
+### 5.4 Offline knowledge consolidation (dreaming)
+
+Never on the user's waiting path. Runs in the background after enough new or updated node folds accumulate, on demand from the
+page, or as a batch CLI (`python -m context_tree.fold.knowledge --root <directory>`).
+
+1. *Plan*: reads the current `index` (slugs, titles, scopes, summaries, lengths) and the batch of unconsolidated node folds;
+   decides which pages to create, update or split (when a page grows too large), assigns each node to 1-2 pages, and skips
+   one-off operational chores.
+2. *Compile* (one call per target page, in parallel): compares the existing page against the assigned node folds and user holds;
+   identifies `extends` and `updates`; keeps process noise (review thread IDs, temporary worktrees, intermediate commits) out;
+   records absolute dates, authority/verification tags and real source IDs; moves replaced claims into `## Superseded / History`.
+3. *Lint* (when ≥2 pages exist): checks across all pages for contradictions (where page A was updated by a newer work that was
+   not routed to page B), overlapping pages, residual relative dates and uncited claims.
+4. *Patch* (only when *Lint* flags high/medium contradictions or temporal issues): targeted update of the named pages only, so
+   cross-page staleness is closed without rewriting the whole wiki.
+
+All facts written in one dream pass share a `batch` id (undoable together), and `<root>/knowledge/` is synced from the current
+`page` facts after each pass.
 
 ## 6. Recovery
 
@@ -443,6 +484,27 @@ grok-4.7 put four of them into an unrelated work (2/6), gpt-6-luna all six elsew
 and mai-code-2-flash 12/12, argon 3/12 on this prefix) but split some of one work into several nodes. Adopted, pending block
 evaluations: carbon for place, the folds and grouping (waiting about 15 s, argon 8.5 s), hydrogen for holds and answers.
 
+**Knowledge consolidation pilot (2026-12-26).** Over a read-only snapshot of 62 real leaf-folded work nodes spanning three
+overlapping top-level projects (`N235`, `N236`, `N237`; three months of history), split chronologically into Batch 1 (Sept-Oct,
+36 nodes, initial compile) and Batch 2 (Nov-Dec, 26 nodes, incremental dream + lint), three candidates were compared:
+`gemini-4-carbon`, `gemini-4-neon`, and `gpt-6.1-sol`.
+
+- `gemini-4-carbon` failed to finish Batch 2: its architecture page grew past 16,000 output tokens (`finish_reason=length` after
+  157 s, stalling across retries) and its other pages bloated to 13-16.5k characters.
+- `gemini-4-neon` (460 s, 14 calls, 0 errors, 165k in / 143k out tokens) and `gpt-6.1-sol` (551 s, 15 calls, 0 errors, 181k in /
+  83k out tokens) both produced 7 cross-work pages with 0 fabricated IDs, 0 relative-time leaks, and 4/4 one-off chores skipped.
+- Citation and authority-tag coverage: `gpt-6.1-sol` 100.0% / 100.0%, `gemini-4-neon` 83.6% / 82.3%.
+- Blind evaluation by two independent judges (`mai-code-2` and `gpt-6.1-terra`, tested in both S1/S2 orders) across 6 real
+  cross-work evolutionary questions agreed 4/4 that **`gpt-6.1-sol` > `gemini-4-neon`**: `gpt-6.1-sol` scored 5.00/5.00
+  completeness, 4.75 evolution, 4.75 faithfulness (strictly keeping CI-pass / unmerged PR / undeployed config apart and moving
+  overturned designs into `Superseded / History`), while `gemini-4-neon` scored 4.83 completeness, 4.25 evolution, 4.33
+  faithfulness (once stating an unmerged PR as merged to main and leaving a removed config in a current warning), though
+  `gemini-4-neon` had cleaner page splits (structure 4 vs 3; `sol` kept too many minor PR/worktree details).
+- In both systems, `Lint` caught real cross-page staleness contradictions left by per-page compilation; a targeted `Patch` step,
+  explicit process-noise removal, and page splitting in `Plan` were added accordingly.
+- User decision (2026-12-26): adopt `gpt-6.1-sol` for offline knowledge consolidation (with `allow_sol=True` limited to this
+  role; `ctm2` and the online message path stay without sol).
+
 ## 8a. Decisions carried over from ctm2
 
 Applied (each was evaluated or settled in ctm2; the wording of the borrowed prompts is ctm2's, adapted, and still to be measured
@@ -482,12 +544,16 @@ is in the Git history (until commit `3cf6dad`).
 | `runtime.py` | Executors as pi RPC sessions; one modifying executor per working directory |
 | `report.py` | The usage report from `events.jsonl`: waiting time, model use per role, background folds, corrections by kind |
 | `vectors.py` | Embeddings for recall by meaning: unit float32 vectors in a bounded memory cache, float32 blobs on disk (the pilot's cache format, so it is reused); a matrix per call |
+| `knowledge.py` | Offline knowledge consolidation (dreaming): `Plan` (create/update/split/skip), parallel `Compile` (with `extends`/`updates`, provenance, authority tags and `Superseded / History`), `Lint`, and targeted `Patch`; mirrors active `page` facts to `<root>/knowledge/` (`*.md`, `index.md`, `log.md`); CLI `python -m context_tree.fold.knowledge --root <directory>` |
 | `importer.py` | `python -m context_tree.fold.importer --ctm <ctm2 directory> --root <fold directory>`: ctm2's works, messages, replies and rules in force imported (read only), long nodes grouped in parallel rounds, the imported nodes folded bottom up |
-| `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: the tree with each node's activation; the conversation; a node's page (its folded form in three parts, what holds there, executors, how it was organized, with undo of a batch as a whole); the memory as an agent got it (the last input's sections and sizes, how holds were chosen, the cut as a tree to open level by level with each node and entry marked as it appeared, what came from elsewhere; what the executor has from all its inputs, or the last input only) |
+| `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: the tree (with each node's activation) and the Knowledge pages list (with manual Consolidate trigger); the conversation; a node's page (folded form, holds, executors, history with batch undo) or a knowledge page (body, sources, revision history with undo); the memory as an agent got it (sections, holds, knowledge pages given, the cut level by level) |
 
 Run: `python -m context_tree.fold --root <directory> [--port 8766] [--open]` (the directory is private: keep it outside Git).
+Offline knowledge consolidation: `python -m context_tree.fold.knowledge --root <directory> [--threads 6] [--max-batches N]`.
 Not losing work, as in the pilot: memory copied at every start and daily (14 kept); executors cut off by a stop are listed with
 Continue and Leave; a message whose handling failed can be handled again; any executor can be released for pi.
+
+Models per role: place, the folds and grouping `gemini-4-carbon`, holds and answers `gemini-4-hydrogen`, offline knowledge consolidation `gpt-6.1-sol` (8b).
 
 Tests: `tests/test_fold.py` (record, index and batches; flow; holds; an ancestor's executor continuing in a part; grouping that
 nests and bounds every call; activation and the cut; holds at any distance; corrections; answers that unfold and cite; place

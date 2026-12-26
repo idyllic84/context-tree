@@ -85,10 +85,21 @@ def test_app_with_pi_subs():
     assert any(c['what'].startswith('holds: keep it short') and c['current'] for c in app2.call(lambda: app2.node('N1'))['changes'])
     app2.op('undo', fact=fid)
     assert not app2.call(lambda: app2.mem.holds())
+    # manual offline knowledge consolidation (dream) and archive
+    sc2.q['dream_plan'] = [{'pages': [{'slug': 'notes-guide', 'action': 'create', 'title': 'Notes Guide', 'when_to_read': 'for notes', 'nodes': ['N1']}], 'skipped': []}]
+    sc2.q['dream_compile'] = [{'title': 'Notes Guide', 'when_to_read': 'for notes', 'summary': 'how notes work', 'cues': ['notes'],
+                               'changes': [{'kind': 'add', 'what': 'init'}], 'markdown': '# Notes Guide\n\n- Notes written [verified, N1]\n'}]
+    assert app2.op('dream')['queued']
+    wait(lambda: not app2.status()['dreaming'] and bool(app2.call(app2.knowledge)['pages']))
+    assert (app2.root / 'knowledge' / 'notes-guide.md').exists()
+    kp = app2.call(lambda: app2.knowledge_page('notes-guide'))
+    assert kp['page']['title'] == 'Notes Guide' and kp['sources'][0]['id'] == 'N1'
+    app2.op('archive_page', slug='notes-guide')
+    assert not app2.call(app2.knowledge)['pages'] and not (app2.root / 'knowledge' / 'notes-guide.md').exists()
     app2.shutdown()
     from context_tree.fold.report import report
     rep = report(root)                                     # timing, model use and corrections from the events log
-    assert 'messages: 3 (failed 1)' in rep and 'a message handled again after a failure' in rep and 'a sub conversation taken to pi directly' in rep, rep
+    assert 'messages: 3 (failed 1)' in rep and 'a message handled again after a failure' in rep and 'a sub conversation taken to pi directly' in rep and 'knowledge consolidation (dream): 1 passes' in rep, rep
     print('PASS app_with_pi_subs')
 
 

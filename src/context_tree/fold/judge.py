@@ -70,7 +70,7 @@ Return JSON:
  "open": ["what is unsettled or unfinished when this reply ends: what the user must do or decide, a plan waiting for confirmation, things waiting for a condition; where the agent already gave a recommendation, write it as a conclusion"],
  "failed": ["approaches tried that failed, and why"],
  "findings": ["facts later work will need (where things are, how the environment works), as reported"],
- "needs": {"ids": ["N12", "#345"], "what": "what the agent looks for in earlier material, or empty"},
+ "needs": {"ids": ["N12", "#345", "[[slug]]"], "what": "what the agent looks for in earlier material, or empty"},
  "kind": "completed | progress | question | decision | blocked | continue | needs",
  "relay": "what the user is told, in the user's language; numbered items for what they must decide or answer"}'''
 
@@ -110,13 +110,13 @@ Group by meaning, not by position: the user's messages interleave, so the parts 
 
 Return JSON: {"analysis": "...", "groups": [{"title": "short title in the user's language", "identity": "what this unit is, in one sentence, with its names and objects", "parts": ["ids"]}]}'''
 
-ANSWER = '''You answer the user in their conversation with CTM, from what is recorded: the memory (folded; ids like N12 and #345) and what holds. The user asked something about their work; the answer is shown to them directly.
+ANSWER = '''You answer the user in their conversation with CTM, from what is recorded: the compiled knowledge pages ([[slug]]), the work memory (folded; ids like N12 and #345) and what holds. The user asked something about their work; the answer is shown to them directly.
 
 What it costs: an answer that states something the record does not hold misleads the user, who may act on it - worse than saying it is not recorded. Replaced statements and rejected approaches are history, not the current state; say which is current. Results reported by an agent are reports, not verified facts, unless they say how they were verified.
 
-Ask yourself: Where in the memory is the answer? If it is inside a folded node you were not shown, list that node in "unfold" (you will be asked again with it unfolded). When it is not in the record, say so briefly and set found to false: a read-only agent then looks at the project, so do not guess.
+Ask yourself: Where in the knowledge pages or work memory is the answer? If it is inside a folded node or a knowledge page listed in the index that you were not shown in full, list it in "unfold" (e.g. "N12" or "[[slug]]"; you will be asked again with it unfolded). When it is not in the record, say so briefly and set found to false: a read-only agent then looks at the project, so do not guess.
 
-Return JSON: {"analysis": "...", "unfold": ["node ids to see inside first, or empty"], "answer": "the answer in the user's language, brief", "uses": ["the ids it rests on"], "found": true}'''
+Return JSON: {"analysis": "...", "unfold": ["node ids or [[slug]] knowledge pages to see inside first, or empty"], "answer": "the answer in the user's language, brief", "uses": ["the ids or [[slug]] it rests on"], "found": true}'''
 
 PROXY = '''An agent working on one of the user's works stopped to ask the user something. Before the user is asked, you check whether the user's own words in the record - the memory of the work and what holds - already settle it; if so, CTM answers the agent for them.
 

@@ -56,15 +56,19 @@
   .cn { margin:2px 0 2px 0; } .cn > .ch { padding:3px 6px; border-radius:4px; cursor:pointer; font-size:12.5px; white-space:pre-wrap; word-break:break-word; }
   .cn > .ck { margin-left:14px; border-left:1px dashed #333944; padding-left:6px; }
   .lv-words, .lv-full, .lv-own, .lv-focus, .lv-unfolded { background:rgba(76,141,255,.18); } .lv-hold { background:rgba(224,168,76,.16); outline:1px solid rgba(224,168,76,.5); }
+  .lv-knowledge { background:rgba(88,184,122,.16); outline:1px solid rgba(88,184,122,.45); }
   .lv-short, .lv-folded, .lv-recent { background:rgba(76,141,255,.09); } .lv-line, .lv-path { background:rgba(76,141,255,.04); }
   .lv-counted { opacity:.75; } .lv-none { opacity:.5; }
   .lb { font-size:11px; color:#9fb3d6; margin-right:6px; }
   .fold3 div { margin:2px 0; } .fold3 .k { color:#aab4c4; font-size:12px; }
+  .md { white-space:pre-wrap; word-break:break-word; font-size:13px; line-height:1.55; }
+  .md h2, .md h3 { margin:12px 0 4px; color:#c8d6ea; } .md h2 { font-size:14px; border-bottom:1px solid #262a33; padding-bottom:2px; } .md h3 { font-size:13px; }
+  .md a, #page a { color:var(--acc); cursor:pointer; text-decoration:none; } .md a:hover, #page a:hover { text-decoration:underline; }
 </style>
 </head>
 <body>
 <div id="left">
-  <div id="treebox"><div class="head"><b>Work</b><button id="new">New</button></div><div class="scroll" id="tree"></div></div>
+  <div id="treebox"><div class="head"><span class="seg"><button id="tab-work" class="on">Work</button><button id="tab-know">Knowledge</button></span><span style="flex:1"></span><button id="dream-btn" style="display:none" title="Consolidate new work folds into knowledge pages">Consolidate</button><button id="new">New</button></div><div class="scroll" id="tree"></div></div>
   <div id="sessbox"><div class="head"><b id="stitle">Memory as the agent got it</b><span class="seg"><button id="m-has" class="on" title="What the executor has from all its inputs and its own replies">What the agent has</button><button id="m-last" title="Only the last input">Last input</button></span></div>
     <div class="scroll" id="sess"><div class="meta">Select a node to see how the memory was cut for its agent.</div></div></div>
 </div>
@@ -80,13 +84,18 @@ async function api(path, body) {
   return r.json();
 }
 async function op(name, args) { const r = await api('/api/op', Object.assign({op: name}, args || {})); if (r.error) alert('Not done: ' + r.error); return r; }
-let tree = {nodes: []}, selection = null, viewing = null;
+let tree = {nodes: []}, know = {pages: [], dreaming: false, unconsolidated: 0}, leftTab = 'work', selection = null, viewing = null, viewingPage = null;
 const title = (id) => (tree.nodes.find((b) => b.id === id) || {}).title || id;
 const dotClass = (b) => b.working ? 'working' : b.waiting ? 'waiting' : b.status === 'reported done' ? 'reported' : b.status === 'finished' ? 'done' : '';
 const opened_ = new Set(), closed_ = new Set();   // tree nodes the user opened or closed (by default: the top level and the path of what is viewed)
 
 async function loadTree() {
   tree = await api('/api/tree');
+  know = await api('/api/knowledge');
+  $('#tab-know').textContent = `Knowledge${know.pages.length ? ' (' + know.pages.length + ')' : ''}${know.dreaming ? ' · dreaming…' : ''}`;
+  $('#chip').innerHTML = selection ? `next message goes to "${esc(title(selection))}" <button class="link" id="unsel">clear</button>` : 'CTM decides where each message goes';
+  if (leftTab === 'know') return renderKnowledgeList();
+  $('#new').style.display = ''; $('#dream-btn').style.display = 'none';
   const kids = {};
   for (const b of tree.nodes) (kids[b.parent || ''] = kids[b.parent || ''] || []).push(b);
   for (const k in kids) kids[k].sort((a, b) => (b.last || 0) - (a.last || 0));
@@ -98,7 +107,7 @@ async function loadTree() {
   const walk = (p, d) => (kids[p] || []).forEach((b) => {
     const has = (kids[b.id] || []).length;
     const shut = closed_.has(b.id) || !(opened_.has(b.id) || onPath.has(b.id) || d === 0);
-    rows.push(`<div class="ti${b.id === viewing ? ' sel' : ''}${b.id === tree.current ? ' cur' : ''}" style="padding-left:${4 + d * 14}px" data-id="${b.id}">
+    rows.push(`<div class="ti${b.id === viewing && !viewingPage ? ' sel' : ''}${b.id === tree.current ? ' cur' : ''}" style="padding-left:${4 + d * 14}px" data-id="${b.id}">
       <span class="meta" data-tog="${b.id}" style="width:10px">${has ? (shut ? '▸' : '▾') : ''}</span><span class="dot ${dotClass(b)}"></span>
       <span class="heat" title="activation ${b.heat}"><i style="width:${Math.round(28 * (b.heat - lo) / ((hi - lo) || 1))}px"></i></span>
       <span class="t">${esc(b.title)}</span><span class="meta">${b.parts} · ${esc(b.status)}${b.folding ? ' · folding…' : ''}</span></div>`);
@@ -106,7 +115,44 @@ async function loadTree() {
   });
   walk('', 0);
   $('#tree').innerHTML = rows.join('') || '<div class="meta">Nothing yet. Just say what you want done.</div>';
-  $('#chip').innerHTML = selection ? `next message goes to "${esc(title(selection))}" <button class="link" id="unsel">clear</button>` : 'CTM decides where each message goes';
+}
+function renderKnowledgeList() {
+  $('#new').style.display = 'none'; $('#dream-btn').style.display = '';
+  $('#dream-btn').disabled = !!know.dreaming || !know.unconsolidated;
+  $('#dream-btn').textContent = know.dreaming ? 'Consolidating…' : know.unconsolidated ? `Consolidate (${know.unconsolidated})` : 'Up to date';
+  const rows = (know.pages || []).map((p) => `<div class="ti${p.slug === viewingPage ? ' sel' : ''}" data-kpage="${esc(p.slug)}">
+    <span class="dot reported"></span><span class="t">${esc(p.title)}</span><span class="meta">${p.sources} src · ${(p.chars / 1000).toFixed(1)}k</span></div>`);
+  $('#tree').innerHTML = rows.join('') || `<div class="meta">No knowledge pages yet.${know.unconsolidated ? ' Click Consolidate above to compile them from folded works.' : ''}</div>`;
+}
+function renderMd(md) {
+  return esc(md || '').split('\n').map((l) => {
+    if (l.startsWith('### ')) return `<h3>${l.slice(4)}</h3>`;
+    if (l.startsWith('## ')) return `<h2>${l.slice(3)}</h2>`;
+    if (l.startsWith('# ')) return '';
+    return l.replace(/\[\[([a-z0-9-]+)\]\]/gi, '<a data-kpage="$1">[[$1]]</a>')
+            .replace(/\b(N\d+)\b/g, '<a data-open="$1">$1</a>');
+  }).join('\n');
+}
+async function openKnowledge(slug) {
+  const top = viewingPage === slug ? $('#page').scrollTop : 0;
+  viewingPage = slug;
+  const d = await api('/api/knowledge/' + encodeURIComponent(slug));
+  if (d.error) { $('#page').innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
+  const p = d.page;
+  $('#ptitle').textContent = 'Knowledge: ' + (p.title || slug);
+  const cues = (p.cues || []).map((c) => `<span class="tag">${esc(c)}</span>`).join('');
+  const srcs = (d.sources || []).map((s) => `<a data-open="${esc(s.id)}">${esc(s.id)} ${esc(s.title)}</a>`).join(' · ') || '<span class="meta">none</span>';
+  const hist = (d.history || []).map((h) => `<div class="li${h.current ? '' : ' old'}"><span class="tag">${esc(h.source)}</span>${h.batch ? '<span class="tag">batch</span>' : ''}<span class="tag">${esc(h.status)}</span>${h.chars.toLocaleString()} chars · ${(h.changes || []).length} changes
+    <div class="meta">${fmt(h.at)} ${h.current ? `<button class="link" data-undo="${h.fact}">Undo</button>` : ''}</div></div>`).join('');
+  $('#page').innerHTML = `<div class="meta">knowledge/${esc(slug)}.md · ${esc(p.status || 'active')} · updated ${fmt(p.at)}</div>
+    <h3>${esc(p.title || slug)}</h3><div class="meta" style="margin-bottom:6px">${esc(p.when_to_read || '')}</div>
+    <div style="margin:6px 0;display:flex;gap:6px"><button data-archive-page="${esc(slug)}">Archive</button></div>
+    ${cues ? `<div style="margin:6px 0">${cues}</div>` : ''}
+    <div class="md">${renderMd(p.markdown)}</div>
+    <h4>Source works (${(d.sources || []).length})</h4><div class="li">${srcs}</div>
+    <h4>Revisions</h4>${hist}`;
+  $('#page').scrollTop = top;
+  loadTree();
 }
 async function loadConv() {
   const {entries} = await api('/api/conversation');
@@ -140,6 +186,7 @@ function foldHtml(f) {
     ${ct ? `<div class="k">Contents</div>${ct}` : ''}<div class="meta">state: ${esc(f.state || '')}</div></div>`;
 }
 async function openNode(id, used) {
+  viewingPage = null;
   if (viewing !== id) { opened.clear(); if (used) op('open', {id}); }
   const top = viewing === id ? $('#page').scrollTop : 0;
   viewing = id; const p = await api('/api/node/' + id);
@@ -169,7 +216,7 @@ async function openNode(id, used) {
 let smode = 'has', sdata = null;
 const openS = new Set(), kidsCache = new Map();
 const LV = {words: 'your words this time', full: 'in full', 'own reply': 'its own reply', hold: 'holds: always in full', focus: 'this work, unfolded',
-            unfolded: 'unfolded', short: 'short form', folded: 'folded form', recent: 'in the recent conversation', path: 'on the path (identity)',
+            unfolded: 'unfolded', knowledge: 'knowledge page (in full)', short: 'short form', folded: 'folded form', recent: 'in the recent conversation', path: 'on the path (identity)',
             line: 'one line', counted: 'counted only'};
 const CLS = (lv) => !lv ? 'none' : ({'own reply': 'own'})[lv] || lv;
 async function loadSession(id) { if (!id) return; sdata = await api('/api/session/' + id); kidsCache.clear(); renderSession(); }
@@ -213,12 +260,14 @@ async function renderSession() {
   const tree_ = await cutNode(d.node.id, d.node.title, 0);
   const els = (d.elsewhere || []).filter((x) => (smode === 'has' ? x.has : x.last));
   const elsewhere = els.length ? `<h4>From elsewhere</h4>` + els.map((x) => { const l = smode === 'has' ? x.has : x.last;
-    return `<div class="ch lv-${CLS(l)}" ${x.id.startsWith('N') ? `data-open="${x.id}"` : ''}><span class="lb">${esc(x.id)} · ${esc(LV[l] || l)}</span>${esc(x.title || '')}</div>`; }).join('') : '';
+    const attr = x.knowledge ? `data-kpage="${esc(x.slug)}"` : x.id.startsWith('N') ? `data-open="${esc(x.id)}"` : '';
+    return `<div class="ch lv-${CLS(l)}" ${attr}><span class="lb">${esc(x.id)} · ${esc(LV[l] || l)}</span>${esc(x.title || '')}</div>`; }).join('') : '';
   const top = $('#sess').scrollTop;
   $('#sess').innerHTML = head + tree_ + elsewhere;
   $('#sess').scrollTop = top;
 }
 $('#sess').addEventListener('click', async (e) => {
+  const kp = e.target.closest('[data-kpage]'); if (kp) { openKnowledge(kp.dataset.kpage); return; }
   const o = e.target.closest('[data-open]'); if (o) { openNode(o.dataset.open, true); loadSession(o.dataset.open); return; }
   const b = e.target.closest('[data-input]');
   if (b) {
@@ -254,7 +303,11 @@ async function send() {
 }
 $('#send').onclick = send;
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+$('#tab-work').onclick = () => { leftTab = 'work'; $('#tab-work').classList.add('on'); $('#tab-know').classList.remove('on'); loadTree(); };
+$('#tab-know').onclick = () => { leftTab = 'know'; $('#tab-know').classList.add('on'); $('#tab-work').classList.remove('on'); loadTree(); };
+$('#dream-btn').onclick = async () => { const r = await op('dream'); if (r && r.reason) alert(r.reason); refresh(); };
 $('#tree').onclick = (e) => {
+  const kp = e.target.closest('[data-kpage]'); if (kp) { openKnowledge(kp.dataset.kpage); return; }
   const g = e.target.closest('[data-tog]');
   if (g && g.textContent.trim()) { const id = g.dataset.tog;
     if (g.textContent.trim() === '▾') { closed_.add(id); opened_.delete(id); } else { opened_.add(id); closed_.delete(id); }
@@ -274,8 +327,12 @@ $('#conv').onclick = async (e) => {
   refresh();
 };
 $('#page').onclick = async (e) => {
-  const t = e.target.closest('button, a'); if (!t || !viewing) return; const d = t.dataset;
+  const t = e.target.closest('button, a'); if (!t) return; const d = t.dataset;
+  if (d.kpage) return openKnowledge(d.kpage);
   if (d.open) { loadSession(d.open); return openNode(d.open, true); }
+  if (d.archivePage) { if (confirm('Archive this knowledge page? (Undo brings it back)')) { await op('archive_page', {slug: d.archivePage}); viewingPage = null; $('#page').innerHTML = '<div class="meta">Archived.</div>'; } return refresh(); }
+  if (d.undo) { await op('undo', {fact: +d.undo}); return refresh(); }
+  if (!viewing) return;
   if (t.hasAttribute('data-sendhere')) { selection = viewing; return loadTree(); }
   if (t.hasAttribute('data-rename')) { const v = prompt('New title', $('#ptitle').textContent); if (v) await op('node', {id: viewing, title: v}); }
   if (t.hasAttribute('data-status')) { const v = prompt('Status: open, working, waiting, reported done, finished, paused, stopped, abandoned'); if (v) await op('node', {id: viewing, status: v}); }
@@ -283,13 +340,12 @@ $('#page').onclick = async (e) => {
   if (t.hasAttribute('data-mergeinto')) { const v = await pick('Merge this node into', false); if (v) await op('merge', {keep: v, gone: viewing}); }
   if (t.hasAttribute('data-ungroup') && confirm('Dissolve this node? Its parts go to the node above (Undo brings it back).')) await op('ungroup', {id: viewing});
   if (t.hasAttribute('data-stop')) await op('stop', {node: viewing});
-  if (d.undo) await op('undo', {fact: +d.undo});
   if (d.release) { const r = await op('release', {sub: d.release, reason: prompt('Why not through CTM this time? (optional)') || ''});
     if (r.command) { try { await navigator.clipboard.writeText(r.command); } catch (_) {} alert('Released. Run in a terminal (copied):\n' + r.command); } }
   refresh();
 };
 let pending = null;
-function refresh() { clearTimeout(pending); pending = setTimeout(() => { loadConv(); loadTree(); if (viewing) { openNode(viewing); loadSession(viewing); } }, 150); }
+function refresh() { clearTimeout(pending); pending = setTimeout(() => { loadConv(); loadTree(); if (viewingPage) openKnowledge(viewingPage); else if (viewing) { openNode(viewing); loadSession(viewing); } }, 150); }
 new EventSource('/api/events').onmessage = (m) => { const ev = JSON.parse(m.data); if (ev.type === 'error') console.warn(ev.text); refresh(); };
 refresh();
 </script>

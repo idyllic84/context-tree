@@ -47,9 +47,10 @@ rather than current instructions; the archives themselves were removed on 2026-1
   as examples. A prompt is not a list of rules: it describes the situation, what the relations mean and how they are used, gives the
   information the analysis needs, and asks the model to analyse the relations between the nodes in context before it decides (the
   analysis comes first in the output). A rule added to stop one observed error is code in disguise and fails on the next case.
-- Models are chosen per role by measurement (current choices in `docs/implementation-status.md`). No sol models in CTM; evaluation annotators
-  and judges are independent of the systems under test, with sol used only as a judge when the user asks. Token budgets follow each
-  model's real limits and count the complete call.
+- Models are chosen per role by measurement (current choices in `docs/implementation-status.md`). No sol models in `ctm2` or on
+  the online message path; in `fold`, `gpt-6.1-sol` is authorized for offline knowledge consolidation (user decision 2026-12-26).
+  Evaluation annotators and judges are independent of the systems under test, with sol used as a judge only when the user asks.
+  Token budgets follow each model's real limits and count the complete call.
 
 ## Language
 

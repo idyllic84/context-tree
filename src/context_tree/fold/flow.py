@@ -170,18 +170,44 @@ class Fold:
         m.set_node(nid, source='user', at=at, status='paused' if do == 'pause' else 'stopped')
         return self._say(f"{'Paused' if do == 'pause' else 'Stopped'} {nid} \"{(m.node(nid) or {}).get('title', '')}\"", at=at, node=nid)
 
+    def _page_slug(self, x):
+        s = str(x).strip()
+        if s.startswith('[[') and s.endswith(']]'): s = s[2:-2].strip()
+        elif s.startswith('K:'): s = s[2:].strip()
+        return s if self.mem.page(s) else None
+
+    def _unfold_mixed(self, items, *, why=None, source='answer'):
+        m = self.mem
+        out, other = [], []
+        for x in items:
+            slug = self._page_slug(x)
+            if slug:
+                p = m.page(slug)
+                m.use(f'K:{slug}', f'opened for {source}', why=why)
+                out.append(f"### [[{slug}]] {p.get('title') or slug}" + NL + (p.get('markdown') or ''))
+            else:
+                other.append(x)
+        if other:
+            got = R.unfold_on_request(m, other, why=why, source=source)
+            if got: out.append(got)
+        return NL.join(out)
+
     def _answer(self, question, about, at):
         m = self.mem
         focus = about[0] if about else None
         r = R.Recall(m, focus=focus, cue=question, embed=self.embed, params=self.params)
+        all_pages = m.pages()
+        kpages = V.knowledge_for(m, question, embed=self.embed, k=3) if all_pages else []
         payload = {'question': question, 'memory': R.cut(m, focus, r),
                    'what holds': V.holds_text(m, V.holds_for(m, focus, about=question, embed=self.embed)) or '(nothing recorded)',
                    'recent conversation': V.recent(m)}
+        if all_pages:
+            payload['knowledge pages'] = V.knowledge_text(kpages, all_pages=all_pages, full_limit=None)
         for _ in range(UNFOLD_ROUNDS + 1):
             out, _ = J.answer(payload, model=self.models['answer'])
-            ask_in = [x for x in out.get('unfold') or [] if m.node(x)]
+            ask_in = [x for x in out.get('unfold') or [] if m.node(x) or self._page_slug(x)]
             if ask_in and not out.get('answer'):
-                payload['unfolded as asked'] = R.unfold_on_request(m, ask_in, why=question, source='answer')
+                payload['unfolded as asked'] = self._unfold_mixed(ask_in, why=question, source='answer')
                 continue
             break
         for u in out.get('uses') or []: self._cite(u, 'cited by an answer', question)
@@ -193,7 +219,9 @@ class Fold:
 
     def _cite(self, x, how, why=None):
         x = str(x).strip()
-        if x.startswith('N') and self.mem.node(x): self.mem.use(x, how, why=why)
+        slug = self._page_slug(x)
+        if slug: self.mem.use(f'K:{slug}', how, why=why)
+        elif x.startswith('N') and self.mem.node(x): self.mem.use(x, how, why=why)
         elif x.lstrip('#').isdigit() and self.mem.entry(int(x.lstrip('#'))): self.mem.use(f"#{int(x.lstrip('#'))}", how, why=why)
 
     # ---- what holds -----------------------------------------------------------------------------------------------------
@@ -287,11 +315,11 @@ class Fold:
         return {'return': rid, 'node': nid, 'continued': False, 'kind': kind, 'relay': say}
 
     def _material(self, nid, need):
-        """What an executor asked for: the ids it named, unfolded; for what it described, the entries closest in meaning in its
-        node, the nodes around it and those above (a use each)."""
+        """What an executor asked for: the ids or [[slug]] knowledge pages it named, unfolded; for what it described, the entries
+        closest in meaning in its node, the nodes around it and those above, plus matching knowledge pages (a use each)."""
         m = self.mem
         ids = [x for x in need.get('ids') or [] if isinstance(x, str)]
-        out = R.unfold_on_request(m, ids, why=need.get('what'), source='agent') if ids else ''
+        out = self._unfold_mixed(ids, why=need.get('what'), source='agent') if ids else ''
         if need.get('what') and self.embed:
             r = R.Recall(m, focus=nid, cue=need['what'], embed=self.embed, params=self.params)
             scope = set(m.subtree(m.path(nid)[-1])) if m.path(nid) else {nid}
@@ -299,6 +327,11 @@ class Fold:
             sims = r.similarity({f"#{e['id']}": R.entry_text(m, e) for e in ents})
             best = [k for s, k in sorted(((s, k) for k, s in sims.items()), reverse=True)[:5] if s - r.p['sim0'] > 0.1]
             if best: out = (out + NL if out else '') + R.unfold_on_request(m, best, why=need['what'], source='agent')
+            kpages = V.knowledge_for(m, need['what'], embed=self.embed, k=1)
+            if kpages:
+                p = kpages[0]
+                m.use(f"K:{p['slug']}", 'opened for agent', why=need['what'])
+                out = (out + NL if out else '') + f"### [[{p['slug']}]] {p.get('title') or p['slug']}" + NL + (p.get('markdown') or '')
             path = set(m.path(nid))                    # holds on the path not given (there were too many): the closest ones
             hs = [h for h in m.holds() if h.get('node') in path or h.get('scope') == 'root']
             if len(hs) > V.PATH_HOLDS:

@@ -33,6 +33,8 @@ def make_handler(app):
                 self.end_headers(); self.wfile.write(body)
             elif p == '/api/conversation': self._json({'entries': app.call(app.conversation)})
             elif p == '/api/tree': self._json(app.call(app.tree))
+            elif p == '/api/knowledge': self._json(app.call(app.knowledge))
+            elif p.startswith('/api/knowledge/'): self._json(app.call(lambda: app.knowledge_page(p.split('/')[-1])))
             elif p.startswith('/api/node/'): self._json(app.call(lambda: app.node(p.split('/')[-1])))
             elif p.startswith('/api/session/'): self._json(app.call(lambda: app.session(p.split('/')[-1])))
             elif p.startswith('/api/children/'): self._json(app.call(lambda: app.children(p.split('/')[-1])))

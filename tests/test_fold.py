@@ -367,6 +367,66 @@ def test_same_as_is_a_proposal():
     assert any(p.get('proposal') == {'merge': [a, b]} for p in r['parts']) and f.mem.node(b)['status'] != 'merged'
 
 
+def test_knowledge_consolidation_recall_patch_and_undo():
+    import tempfile
+    from pathlib import Path
+    from context_tree.fold import knowledge as K
+    f, sc, subs = setup(embed=embed)
+    m = f.mem
+    tmp = Path(tempfile.mkdtemp())
+    n1 = m.set_node(None, source='ctm', at=100, title='Billing setup')
+    m.place(m.add_entry('user', 'configure billing meters', at=100), n1, source='ctm', at=100)
+    m.set_fold(n1, {'identity': 'billing meters setup', 'cues': ['billing', 'meters'], 'holds_now': [{'text': 'unit is seconds'}]}, at=101)
+    n2 = m.set_node(None, source='ctm', at=200, title='Monitoring query')
+    m.place(m.add_entry('user', 'kusto monitoring query', at=200), n2, source='ctm', at=200)
+    m.set_fold(n2, {'identity': 'monitoring kusto query', 'cues': ['kusto', 'monitoring'], 'holds_now': [{'text': 'table BillingUsage'}]}, at=201)
+    assert len(K.unconsolidated(m)) == 2
+    sc.q['dream_plan'] = [{'pages': [
+        {'slug': 'billing-guide', 'action': 'create', 'title': 'Billing Guide', 'when_to_read': 'when working on billing meters', 'nodes': [n1]},
+        {'slug': 'ops-monitoring', 'action': 'create', 'title': 'Ops Monitoring', 'when_to_read': 'when querying kusto monitoring', 'nodes': [n2]},
+    ], 'skipped': []}]
+    # ThreadPoolExecutor runs compile in parallel: use a callable so order does not matter
+    def compile_fn(p):
+        slug = p['page']['slug']
+        if slug == 'billing-guide':
+            return {'title': 'Billing Guide', 'when_to_read': 'when working on billing meters', 'summary': 'billing meters unit seconds',
+                    'cues': ['billing', 'meters'], 'changes': [{'kind': 'add', 'what': 'init'}],
+                    'markdown': '# Billing Guide\n\n## Current\n- Billing meters use seconds [verified, N1]\n'}
+        return {'title': 'Ops Monitoring', 'when_to_read': 'when querying kusto monitoring', 'summary': 'kusto monitoring table',
+                'cues': ['kusto', 'monitoring'], 'changes': [{'kind': 'add', 'what': 'init'}],
+                'markdown': '# Ops Monitoring\n\n## Current\n- Old billing unit is ms [reported, N2]\n'}
+    sc.q['dream_compile'] = [compile_fn, compile_fn]
+    sc.q['dream_lint'] = [{'issues': [{'severity': 'medium', 'kind': 'contradiction', 'pages': ['ops-monitoring', 'billing-guide'],
+                                       'fix_slug': 'ops-monitoring', 'detail': 'billing unit is seconds per billing-guide'}],
+                           'healthy_summary': 'one contradiction'}]
+    sc.q['dream_patch'] = [{'summary': 'kusto monitoring table (unit aligned)',
+                            'markdown': '# Ops Monitoring\n\n## Current\n- Billing unit is seconds (see [[billing-guide]]) [verified, N1, N2]\n'}]
+    res = K.run_pass(m, K.unconsolidated(m), root=tmp, threads=2)
+    assert res['pages'] == ['billing-guide', 'ops-monitoring'] and res['patched'] == ['ops-monitoring']
+    assert not K.unconsolidated(m)                                           # cursor advanced
+    assert 'see [[billing-guide]]' in m.page('ops-monitoring')['markdown']
+    assert (tmp / 'knowledge' / 'billing-guide.md').exists() and (tmp / 'knowledge' / 'index.md').exists()
+    # Recall into a new executor's input (and shown records K:<slug>)
+    r = say(f, sc, 'update billing meters logic', [{'text': 'all', 'to': 'new', 'do': 'send', 'new': {'title': 'New billing work'}}])
+    sent = subs.sent[-1]['text']
+    assert '## Relevant knowledge pages' in sent and '[[billing-guide]]' in sent and 'Billing meters use seconds' in sent
+    did = m.entries(kinds=('dispatch',), newest=True, limit=1)[0]
+    assert did['shown'].get('K:billing-guide') == 'knowledge'
+    # Executor asking NEED: [[ops-monitoring]] receives the full page and records a use
+    sid = r['parts'][0]['sub']
+    out = ret(f, sc, sid, 'Need monitoring page. NEED: [[ops-monitoring]]', kind='needs', needs={'ids': ['[[ops-monitoring]]'], 'what': 'monitoring'})
+    assert out['continued'] and 'see [[billing-guide]]' in subs.sent[-1]['text'] and 'K:ops-monitoring' in m.uses()
+    # Answer judgment gets knowledge pages and can ask to unfold [[slug]]
+    sc.q['answer'] = [{'unfold': ['[[ops-monitoring]]']}, {'answer': 'Billing uses seconds', 'uses': ['[[billing-guide]]'], 'found': True}]
+    ans = say(f, sc, 'what unit does billing use?', [{'text': 'all', 'to': 'ctm', 'do': 'answer', 'about': [n1]}])
+    assert ans['parts'][0]['say'] == 'Billing uses seconds' and 'knowledge pages' in sc.seen['answer'][0]
+    assert 'see [[billing-guide]]' in sc.seen['answer'][1]['unfolded as asked']
+    # Undoing the dream batch removes its pages and restores unconsolidated status
+    f.undo(m.page('billing-guide')['fact'])
+    K.sync_files(m, tmp)
+    assert not m.pages() and len(K.unconsolidated(m)) == 2 and not (tmp / 'knowledge' / 'billing-guide.md').exists()
+
+
 if __name__ == '__main__':
     fails = 0
     for name, fn in list(globals().items()):

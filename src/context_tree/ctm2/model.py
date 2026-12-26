@@ -61,8 +61,8 @@ def _pi_chat(system, user, model, effort, timeout=900):
     return {'choices': [{'message': {'content': text}, 'finish_reason': final.get('stopReason')}], 'usage': usage}
 
 
-def ask(system, payload, *, model, effort='low', max_out=8000, role=''):
-    """One JSON-returning call. Transient transport failures and malformed JSON are retried twice."""
+def ask(system, payload, *, model, effort='low', max_out=8000, role='', allow_sol=False):
+    """One JSON-returning call. Transient transport failures and malformed JSON are retried."""
     user = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
     last = None
     for attempt in range(6):
@@ -71,11 +71,11 @@ def ask(system, payload, *, model, effort='low', max_out=8000, role=''):
         try:
             t0 = time.time()
             if model.startswith('pi:'):
-                if re.search(r'(^|[-_./:])sol($|[-_.:])', model) and os.environ.get('CONTEXT_TREE_ALLOW_SOL_JUDGE') != '1':
+                if re.search(r'(^|[-_./:])sol($|[-_.:])', model) and not allow_sol and os.environ.get('CONTEXT_TREE_ALLOW_SOL_JUDGE') != '1':
                     raise ValueError(f'model {model!r} is not used in this project (sol models are excluded)')
                 r = _pi_chat(system, user, model, effort)
             else:
-                r = base.chat(system, user, model=model, reasoning_effort=effort, max_output_tokens=max_out, timeout=600)
+                r = base.chat(system, user, model=model, reasoning_effort=effort, max_output_tokens=max_out, timeout=600, allow_sol=allow_sol)
             out = parse(r['choices'][0]['message']['content'])
             USAGE.append({'role': role, 'model': model, 'usage': r.get('usage'), 'seconds': round(time.time() - t0, 1)})
             return out, r.get('usage') or {}

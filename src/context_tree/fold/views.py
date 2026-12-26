@@ -14,6 +14,9 @@ PATH_HOLDS = 30           # holds on the path: all of them up to this many; beyo
                           # closest in meaning to the work at hand and the latest, and the reader is told how many more there are
 LATEST_HOLDS = 10
 PLACE_CANDIDATES = 12     # nodes shown to place a message (with their paths), beyond the focus and its path
+KNOWLEDGE_TOP = 2         # compiled knowledge pages included in a new executor's input (closest in meaning)
+KNOWLEDGE_SIM = 0.28      # minimum cosine similarity for a knowledge page to be recalled into a context
+KNOWLEDGE_FULL = 4500     # pages up to this length are given in full; longer ones as summary + headings (ask [[slug]] for full)
 
 
 def ago(t, now=None):
@@ -122,12 +125,62 @@ def overview(mem, text, *, focus=None, embed=None, unfold=(), now=None, params=N
     return NL.join(out) or '(nothing yet: no work recorded)'
 
 
+# ---- compiled knowledge pages -----------------------------------------------------------------------------------------------
+def _page_card_text(p):
+    return ' '.join(x for x in [p.get('title'), p.get('when_to_read'), ' '.join(p.get('cues') or []), p.get('summary')] if x)
+
+
+def knowledge_for(mem, cue, *, embed=None, k=KNOWLEDGE_TOP, min_sim=KNOWLEDGE_SIM, info=None):
+    """Compiled knowledge pages closest in meaning to `cue` (embeddings; without embeddings, the k most recently updated —
+    no keyword fallbacks)."""
+    pages = mem.pages()
+    if not pages: return []
+    items = sorted(pages.values(), key=lambda p: -(p.get('at') or 0))
+    if embed and cue and cue.strip():
+        import numpy as np
+        v = np.array(embed([cue[:2000]] + [_page_card_text(p)[:1200] for p in items]), dtype=float)
+        v /= np.linalg.norm(v, axis=1, keepdims=True) + 1e-9
+        sims = (v[1:] @ v[0]).tolist()
+        ranked = sorted(zip(sims, items), key=lambda x: -x[0])
+        chosen = [p for s, p in ranked if s >= min_sim][:k]
+    else:
+        chosen = items[:k]
+    if info is not None:
+        info.update({'given': len(chosen), 'total': len(items),
+                     'chosen by': 'closeness in meaning' if embed and cue and cue.strip() else 'latest',
+                     'slugs': [p['slug'] for p in chosen]})
+    return chosen
+
+
+def knowledge_text(chosen, *, all_pages=None, full_limit=KNOWLEDGE_FULL):
+    """Render selected knowledge pages (full when compact, else summary + headings) plus a one-line directory of other pages."""
+    out = []
+    chosen_slugs = {p['slug'] for p in chosen}
+    for p in chosen:
+        md = p.get('markdown') or ''
+        if full_limit is None or len(md) <= full_limit:
+            out.append(f"### [[{p['slug']}]] {p.get('title') or p['slug']}" + NL + md)
+        else:
+            heads = [l.strip() for l in md.splitlines() if l.startswith('## ')]
+            out.append(NL.join([
+                f"### [[{p['slug']}]] {p.get('title') or p['slug']} (summary; {len(md):,} chars — ask NEED: [[{p['slug']}]] for full text)",
+                f"When to read: {p.get('when_to_read') or ''}",
+                p.get('summary') or '',
+                *(["Sections: " + ' | '.join(h[3:] for h in heads)] if heads else []),
+            ]))
+    others = [p for s, p in sorted((all_pages or {}).items()) if s not in chosen_slugs]
+    if others:
+        out.append('Other available knowledge pages (ask NEED: [[slug]] if relevant): ' +
+                   '; '.join(f"[[{p['slug']}]] {p.get('title') or p['slug']}" for p in others[:30]))
+    return NL.join(out)
+
+
 # ---- what an executor receives ---------------------------------------------------------------------------------------------------
 WORKING_AGREEMENT = '''## Working agreement
 - The user's own words decide the goal and the authorization; where they say nothing, keep this work's earlier authorization and what still holds, without tightening or loosening it yourself. Irreversible actions (deleting data, pushing, deploying, sending messages to others) need the user's explicit authorization.
 - What holds (below) is authoritative; earlier statements in the memory may have been replaced. When the user's words this time differ from something that holds, the words this time win: follow them and say so in your reply.
 - Do only what the user's words ask: no deliverables, steps or obligations of your own; what you think is needed goes into the open items of your reply.
-- The memory below is folded: parts appear as their folded form or one line, with ids like [N12] or [#345]. When you need what is inside one, first look in the files; if it is only in the memory, end your reply with a line "NEED: N12, #345 - what you are looking for" and CTM gives it to you.
+- The memory below is folded: parts appear as their folded form or one line, with ids like [N12], [#345], or knowledge pages [[slug]]. When you need what is inside one, first look in the files; if it is only in the memory, end your reply with a line "NEED: N12, #345, [[slug]] - what you are looking for" and CTM gives it to you.
 - When information is missing, look in this context and in the files first; the scene may have changed since, so trust what you actually read.
 - Keep the reply brief and complete, because it is all that is kept of your work: what you did; which files changed; how it was verified (with traces, or inferred); what you found that later work will need (locations, environment, how things work); open questions; what the user needs to decide. Put long content into documents and give their paths; in documents keep verified and unverified statements apart, with the grounds of the verified ones.'''
 
@@ -135,25 +188,32 @@ READONLY = '- This is a read-only question: only answer it; change no file, conf
 
 
 def input_new(mem, nid, words, *, readonly=False, embed=None, shown=None, params=None):
-    """The first input of a new executor: the agreement, the work and its path, what holds, the memory (a cut around the node),
-    the recent conversation, the words."""
+    """The first input of a new executor: the agreement, the work and its path, what holds, relevant knowledge pages, the memory
+    (a cut around the node), the recent conversation, the words."""
     n = mem.node(nid) or {}
     cue = ' '.join(x for x in [n.get('title'), n.get('purpose'), words] if x)
     r = R.Recall(mem, focus=nid, cue=cue, embed=embed, params=params)
-    info = {}
+    info, kinfo = {}, {}
     hs = holds_for(mem, nid, about=cue, embed=embed, info=info)
+    all_pages = mem.pages()
+    kpages = knowledge_for(mem, cue, embed=embed, info=kinfo) if all_pages else []
     wd = next(((mem.node(x) or {}).get('working_dir') for x in mem.path(nid) if (mem.node(x) or {}).get('working_dir')), '')
     secs = [('Working agreement', WORKING_AGREEMENT + (NL + READONLY if readonly else '')),
             ('The work', NL.join(['## The work', f"Work: {R.path_text(mem, nid)}", f"Purpose: {n.get('purpose', '')}", f"Working directory: {wd}"])),
-            ('What holds', "## What holds (the user's words; newer ones replaced older ones)" + NL + (holds_text(mem, hs, info.get('left out', 0)) or '- (nothing recorded)')),
-            ('Memory', '## Memory (folded; ask for any [N..] or [#..] you need)' + NL + R.cut(mem, nid, r, shown=shown)),
-            ('Recent conversation', '## The latest turns of the conversation (original text; they may belong to other works - only to understand the words below)'
-             + NL + recent(mem, shown=shown)),
-            ("The user's words", "## The user's words this time" + NL + words)]
+            ('What holds', "## What holds (the user's words; newer ones replaced older ones)" + NL + (holds_text(mem, hs, info.get('left out', 0)) or '- (nothing recorded)'))]
+    if all_pages:
+        secs.append(('Knowledge', '## Relevant knowledge pages (compiled from past work; ask NEED: [[slug]] for full text)' + NL +
+                     knowledge_text(kpages, all_pages=all_pages)))
+    secs += [('Memory', '## Memory (folded; ask for any [N..] or [#..] you need)' + NL + R.cut(mem, nid, r, shown=shown)),
+             ('Recent conversation', '## The latest turns of the conversation (original text; they may belong to other works - only to understand the words below)'
+              + NL + recent(mem, shown=shown)),
+             ("The user's words", "## The user's words this time" + NL + words)]
     if shown is not None:
         for h in info.get('ids') or []: shown[h] = 'hold'
+        for p in kpages: shown[f"K:{p['slug']}"] = 'knowledge' if len(p.get('markdown') or '') <= KNOWLEDGE_FULL else 'short'
         shown['_sections'] = [{'name': nm, 'chars': len(x)} for nm, x in secs]
         shown['_holds'] = {k: v for k, v in info.items() if k != 'ids'}
+        if kinfo: shown['_knowledge'] = {k: v for k, v in kinfo.items() if k != 'slugs'}
     return NL.join(x for _, x in secs)
 
 
