@@ -105,7 +105,7 @@ Analyze first, then return JSON only:
 
 # ---- Helpers ---------------------------------------------------------------------------------------------------------------
 
-def _ask(system, payload, *, model, effort='low', max_out=16000, role='import'):
+def _ask(system, payload, *, model, effort='medium', max_out=16000, role='import'):
     return J.ask(system, payload, model=model, effort=effort, max_out=max_out, role=role)
 
 
@@ -242,7 +242,7 @@ def _prior_from_mem(mem, node_ids):
     return out
 
 
-def _seg_session(cache_dir, mem, s, *, model=IMPORT_MODEL, effort='low'):
+def _seg_session(cache_dir, mem, s, *, model=IMPORT_MODEL, effort='medium'):
     seg_dir = cache_dir / 'seg'; seg_dir.mkdir(parents=True, exist_ok=True)
     tag = hashlib.sha1(f"{s['sid']}:{s['last_order']}:{len(s['msgs'])}".encode()).hexdigest()[:16]
     out_f = seg_dir / f'{tag}.json'
@@ -295,7 +295,7 @@ def _seg_session(cache_dir, mem, s, *, model=IMPORT_MODEL, effort='low'):
     return res
 
 
-def segment_all(cache_dir, mem, sessions, *, threads=8, model=IMPORT_MODEL, effort='low', log=print):
+def segment_all(cache_dir, mem, sessions, *, threads=8, model=IMPORT_MODEL, effort='medium', log=print):
     t0 = time.time()
     # Pre-fetch existing node summaries on main thread so worker threads never touch SQLite concurrently
     prior_cache = {}
@@ -385,7 +385,7 @@ def merge_all(cache_dir, mem, sessions, segs, *, threads=8, model=IMPORT_MODEL, 
         if fp.exists(): return json.loads(fp.read_text(encoding='utf-8'))
         payload = {'working_dir': cwd_key or '(none)', 'existing_works': ex_items,
                    'new_works': [{k: x[k] for k in ('id', 'title', 'purpose', 'span', 'count', 'first_msg', 'last_msg')} for x in part]}
-        out, _ = _ask(MERGE_PROMPT, payload, model=model, effort='low', max_out=12000, role='import_merge')
+        out, _ = _ask(MERGE_PROMPT, payload, model=model, effort='medium', max_out=12000, role='import_merge')
         fp.write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
         return out
 

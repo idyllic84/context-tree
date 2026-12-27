@@ -61,8 +61,16 @@ def _pi_chat(system, user, model, effort, timeout=900):
     return {'choices': [{'message': {'content': text}, 'finish_reason': final.get('stopReason')}], 'usage': usage}
 
 
+def _clamp_effort(model, effort):
+    """Per-model effort bounds: gemini-4-carbon never above medium; gemini-4-neon never below medium."""
+    if model == 'gemini-4-carbon' and effort in ('high', 'xhigh', 'max'): return 'medium'
+    if model == 'gemini-4-neon' and effort in (None, '', 'none', 'low'): return 'medium'
+    return effort
+
+
 def ask(system, payload, *, model, effort='low', max_out=8000, role='', allow_sol=False):
     """One JSON-returning call. Transient transport failures and malformed JSON are retried."""
+    effort = _clamp_effort(model, effort)
     user = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
     last = None
     for attempt in range(6):
