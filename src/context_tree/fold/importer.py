@@ -194,7 +194,7 @@ def collect_viewer(viewer_db, mem, *, since=None, sync=False, viewer_lib=None, l
                 if m.get('type') == 'user' and role == 'user':
                     txt = _text(c).strip()
                     if not txt: continue
-                    if not sync and t and t < since_ts: continue
+                    if (not sync or not prev) and t and t < since_ts: continue
                     cur = {'order_id': oid, 'end_order': oid, 't': t, 'reply_t': t, 'user': txt, 'reply': '', 'files': []}
                     msgs.append(cur)
                     max_ord = oid
