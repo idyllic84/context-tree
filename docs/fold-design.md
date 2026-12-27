@@ -504,6 +504,10 @@ overlapping top-level projects (`N235`, `N236`, `N237`; three months of history)
   explicit process-noise removal, and page splitting in `Plan` were added accordingly.
 - User decision (2026-12-26): adopt `gpt-6.1-sol` for offline knowledge consolidation (with `allow_sol=True` limited to this
   role; `ctm2` and the online message path stay without sol).
+- Batch history import (2026-12-26): `gemini-4-carbon` also stalled on three 33-36k character segmentation chunks (hitting the
+  600 s stream deadline repeatedly even at `low` effort), while `gemini-4-neon` (`low` effort) finished all three in 33-42 s.
+  `importer.py` therefore defaults to `gemini-4-neon` for offline segmentation, merging, batch grouping and initial folding;
+  online `place` keeps `gemini-4-carbon`.
 
 ## 8a. Decisions carried over from ctm2
 

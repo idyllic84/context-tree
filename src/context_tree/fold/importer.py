@@ -42,7 +42,7 @@ from . import recall as R
 from .flow import Fold, GROUP_BATCH
 from .memory import Memory
 
-IMPORT_MODEL = 'gemini-4-carbon'
+IMPORT_MODEL = 'gemini-4-neon'    # carbon stalls on long 30k+ batch chunks (600s stream timeouts); neon finishes in ~35s
 CHUNK = 60
 WRITE_TOOLS = {'write', 'edit', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'create', 'str_replace_editor',
                'copilot_insertEdit', 'copilot_editFile', 'apply_patch'}
@@ -769,7 +769,7 @@ def main():
 
     cache = root / 'import_cache'; cache.mkdir(exist_ok=True)
     mem = Memory(str(db))
-    flow = Fold(mem, _NoSubs())
+    flow = Fold(mem, _NoSubs(), models={'group': a.model, 'fold_node': a.model})
 
     sessions_f = cache / 'sessions.json'
     segs_f = cache / 'segs.json'
