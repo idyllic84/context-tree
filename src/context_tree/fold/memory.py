@@ -454,3 +454,13 @@ class Memory:
         old = self.one('dream', 'cursor')
         return self.add_fact('dream', 'cursor', {'folded_facts': dict(folded_facts)}, source=source, at=at,
                              replaces=old['id'] if old else None, batch=batch)
+
+    def import_cursor(self):
+        """session id -> {'last_order': int, 'last_modified': float, 'last_t': float, 'nodes': [nid, ...]}."""
+        f = self.one('import', 'cursor')
+        return dict(f['data'].get('sessions') or {}) if f else {}
+
+    def set_import_cursor(self, sessions, *, source='ctm', at=None, batch=None):
+        old = self.one('import', 'cursor')
+        return self.add_fact('import', 'cursor', {'sessions': dict(sessions)}, source=source, at=at,
+                             replaces=old['id'] if old else None, batch=batch)

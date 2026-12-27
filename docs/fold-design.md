@@ -1,6 +1,6 @@
 # CTM-Fold: One Main Conversation, Folded
 
-Status: the first version (typed works, one level of folds) is implemented and evaluated (sections 8 and 9). Sections 3-7 describe the tree of untyped, nested folds the user required on 2026-11-26; it replaces the first version and is being implemented. The mainline `ctm2` stays as it is.
+Status: **active mainline** (promoted 2026-12-26; `ctm2` / `pilot` frozen as a read-only control). Sections 3-7 describe the dual-index design (one tree of untyped, nested folds + compiled living knowledge pages maintained by offline consolidation); implemented and tested offline, with evaluations in section 8b.
 
 ## 1. Why
 
@@ -545,7 +545,7 @@ is in the Git history (until commit `3cf6dad`).
 | `report.py` | The usage report from `events.jsonl`: waiting time, model use per role, background folds, corrections by kind |
 | `vectors.py` | Embeddings for recall by meaning: unit float32 vectors in a bounded memory cache, float32 blobs on disk (the pilot's cache format, so it is reused); a matrix per call |
 | `knowledge.py` | Offline knowledge consolidation (dreaming): `Plan` (create/update/split/skip), parallel `Compile` (with `extends`/`updates`, provenance, authority tags and `Superseded / History`), `Lint`, and targeted `Patch`; mirrors active `page` facts to `<root>/knowledge/` (`*.md`, `index.md`, `log.md`); CLI `python -m context_tree.fold.knowledge --root <directory>` |
-| `importer.py` | `python -m context_tree.fold.importer --ctm <ctm2 directory> --root <fold directory>`: ctm2's works, messages, replies and rules in force imported (read only), long nodes grouped in parallel rounds, the imported nodes folded bottom up |
+| `importer.py` | Native history import & incremental sync directly from a ClaudeViewer archive (`--viewer <local.db>` + `--sync`, with per-session cursors so only new messages are segmented, merged into existing nodes, grouped, folded and consolidated) or legacy `--ctm <ctm2 directory>` |
 | `app.py`, `server.py`, `static/index.html`, `__main__.py` | The application and its page: the tree (with each node's activation) and the Knowledge pages list (with manual Consolidate trigger); the conversation; a node's page (folded form, holds, executors, history with batch undo) or a knowledge page (body, sources, revision history with undo); the memory as an agent got it (sections, holds, knowledge pages given, the cut level by level) |
 
 Run: `python -m context_tree.fold --root <directory> [--port 8766] [--open]` (the directory is private: keep it outside Git).

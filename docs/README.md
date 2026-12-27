@@ -4,9 +4,9 @@
 
 | Document | Content |
 |---|---|
-| [CTM Concept Model](ctm-concept-model.md) | Authoritative design: a context manager as an assistant—interface, memory (root node, Goal／Task, two types of constraints, decisions and documents), queries and tasks, execution and control layer, rules, scene walkthroughs; section 10 covers future directions |
+| [CTM-Fold](fold-design.md) | **Active mainline design** (promoted 2026-12-26): one main conversation whose append-only record is primary; over it two replaceable indexes — one tree of untyped, nested folds recalled by use-based activation (with the user's lasting words as holds), and compiled living knowledge pages maintained by offline consolidation (dreaming); sub conversations do the work and their returns are folded back |
 | [Goals and Method](goals-and-method.md) | What to achieve, how to measure it, and how to proceed (reasoning before experiments; historical records are used to understand user habits, not directly as tests); section 6 covers the underlying capabilities and their order of priority for the future direction (personal assistant) |
-| [CTM-Fold](fold-design.md) | A second implementation under construction (2026-11-26): one main conversation whose record is primary; over it one tree of untyped, nested folds of any depth, recalled by use-based activation, and the user's lasting words (holds) - all an index, so a wrong organization is a view to rebuild; sub conversations do the work and their returns are folded back |
+| [CTM Concept Model](ctm-concept-model.md) | Earlier concept model (frozen control `ctm2` / `pilot`): interface, typed Goal／Task memory, two types of constraints, execution and control layer; section 10 covers future directions (personal assistant) |
 | [Reading CTM's memory](reading-ctm-memory.md) | Where CTM keeps its memory and how another program reads it, read only: files, tables, item types, relations, SQL recipes, the pilot's read-only HTTP views |
 | [Evolution of Technology Choices and Processing Logic](evolution.md) | From Yanmo Companion (2026-04) to the present: the form of memory, processing flow, models and evaluation methods at each stage, why they changed, and what remained |
 

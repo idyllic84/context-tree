@@ -41,11 +41,11 @@ evaluated is in [docs/implementation-status.md](docs/implementation-status.md).
 
 | Path | Contents |
 |---|---|
-| `src/context_tree/ctm2/` | CTM: store (items, edges, events with valid time), tree, and one module per judgment (`ref`, `candidates`, `deliver`, `remember`, `context`, `progress`, `control`, `query`, `recall`, `maintain_store`, `relay`, `objectfiles`); `pipeline.py` runs the flow |
-| `src/context_tree/pilot/` | The local web page, pi sessions as executors, the vector cache, the import of earlier session history, the usage report |
+| `src/context_tree/fold/` | **Active mainline (CTM-Fold)**: append-only record + replaceable dual index (untyped nested fold tree with ACT-R activation recall and holds, plus compiled living knowledge pages maintained by offline consolidation), native history import & incremental sync, local web page and pi sub-conversations |
+| `src/context_tree/ctm2/`, `src/context_tree/pilot/` | **Frozen control/reference** (earlier item-extraction CTM and pilot page; kept intact with tests as the baseline for comparisons) |
 | `src/context_tree/common/` | Model transport, credentials, data directory |
-| `tests/` | Offline tests (model calls stubbed) and a browser check |
-| `docs/` | Design, goals and method, implementation status, evaluations, related work, history |
+| `tests/` | Offline tests (model calls stubbed) and browser checks |
+| `docs/` | Design (`fold-design.md`, `ctm-concept-model.md`), goals and method, evaluations, related work, history |
 
 ## Requirements
 
@@ -60,7 +60,15 @@ evaluated is in [docs/implementation-status.md](docs/implementation-status.md).
 ```sh
 python -m pip install -e .
 context-tree-auth login --allow-network # sign in for model access (browser device login)
-context-tree --root <CTM directory> --open
+python -m context_tree.fold --root <fold directory> --open
+```
+
+To seed or incrementally sync from a ClaudeViewer session archive (`local.db`), then compile knowledge pages:
+
+```sh
+python -m context_tree.fold.importer --viewer <path/to/local.db> --root <fold directory>           # initial full import
+python -m context_tree.fold.importer --viewer <path/to/local.db> --root <fold directory> --sync    # incremental update
+python -m context_tree.fold.knowledge --root <fold directory>                                      # offline consolidation
 ```
 
 The CTM directory holds the runtime data (memory, conversation, executor sessions, logs). It is private: keep it outside Git.

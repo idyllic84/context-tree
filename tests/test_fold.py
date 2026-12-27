@@ -427,6 +427,79 @@ def test_knowledge_consolidation_recall_patch_and_undo():
     assert not m.pages() and len(K.unconsolidated(m)) == 2 and not (tmp / 'knowledge' / 'billing-guide.md').exists()
 
 
+def test_viewer_full_import_and_incremental_sync():
+    import json, sqlite3, tempfile
+    from pathlib import Path
+    from context_tree.fold import importer as IMP
+    tmp = Path(tempfile.mkdtemp())
+    # Create a minimal ClaudeViewer-compatible local.db and codec.py
+    vdir = tmp / 'cv'; (vdir / 'state').mkdir(parents=True)
+    (vdir / 'codec.py').write_text('import json\ndef unpack_json(b): return json.loads(b.decode("utf-8"))\n', encoding='utf-8')
+    vdb = vdir / 'state' / 'local.db'
+    con = sqlite3.connect(str(vdb))
+    con.executescript('''
+        create table sessions(id text primary key, source text, project text, name text, last_modified real, available integer);
+        create table messages(message_pk integer primary key, id text, session_id text, order_id integer, normalized_json blob);
+    ''')
+    def add_turn(sid, o1, ts_ms, user_text, reply_text):
+        u = json.dumps({'type': 'user', 'role': 'user', 'timestamp': ts_ms, 'message': {'content': [{'type': 'text', 'text': user_text}]}}).encode()
+        a = json.dumps({'type': 'assistant', 'role': 'assistant', 'timestamp': ts_ms + 5000,
+                        'message': {'content': [{'type': 'text', 'text': reply_text}, {'type': 'tool_use', 'name': 'edit', 'input': {'path': 'a.py'}}]}}).encode()
+        con.execute('insert into messages(id, session_id, order_id, normalized_json) values (?,?,?,?)', (f'{sid}:{o1}', sid, o1, u))
+        con.execute('insert into messages(id, session_id, order_id, normalized_json) values (?,?,?,?)', (f'{sid}:{o1+1}', sid, o1 + 1, a))
+    t_base = 1797000000000.0
+    con.execute('insert into sessions values (?,?,?,?,?,1)', ('pi:s1', 'pi', 'D:/Repos/proj', 's1', t_base + 10000))
+    add_turn('pi:s1', 0, t_base, 'build parser for billing', 'parser drafted in a.py')
+    add_turn('pi:s1', 2, t_base + 6000, 'never use regex for semantic matching', 'switched to embeddings')
+    con.commit()
+
+    f, sc, subs = setup()
+    m = f.mem
+    cache = tmp / 'cache'; cache.mkdir()
+    # Full initial import
+    sess1 = IMP.collect_viewer(vdb, m, since='2020-01-01', sync=False, viewer_lib=str(vdir), log=lambda s: None)
+    assert len(sess1) == 1 and len(sess1[0]['msgs']) == 2
+    sc.q['import_seg'] = [{'works': [{'id': 'W1', 'parent': None, 'title': 'Billing parser', 'purpose': 'parse billing', 'messages': [0, 1],
+                                      'status': 'open', 'holds': [{'type': 'constraint', 'polarity': 'in force', 'text': 'never use regex for semantic matching', 'k': 1}]}]}]
+    segs1 = IMP.segment_all(cache, m, sess1, threads=1, log=lambda s: None)
+    merged1 = IMP.merge_all(cache, m, sess1, segs1, threads=1, log=lambda s: None)
+    touched1 = IMP.write_viewer(m, sess1, segs1, merged1, log=lambda s: None)
+    assert len(touched1) == 1 and len(m.holds()) == 1 and m.import_cursor()['pi:s1']['last_order'] == 3
+    nid = touched1[0]
+
+    # Incremental sync with no changes -> 0 sessions
+    assert IMP.collect_viewer(vdb, m, since='2020-01-01', sync=True, viewer_lib=str(vdir), log=lambda s: None) == []
+
+    # Now s1 gets a new turn AND a brand new session s2 continues the same project work
+    add_turn('pi:s1', 4, t_base + 20000, 'add unit tests for parser', 'tests pass')
+    con.execute('update sessions set last_modified=? where id=?', (t_base + 26000, 'pi:s1'))
+    con.execute('insert into sessions values (?,?,?,?,?,1)', ('pi:s2', 'pi', 'D:/Repos/proj', 's2', t_base + 40000))
+    add_turn('pi:s2', 0, t_base + 35000, 'deploy the billing parser', 'deployed')
+    con.commit(); con.close()
+
+    sess2 = IMP.collect_viewer(vdb, m, since='2020-01-01', sync=True, viewer_lib=str(vdir), log=lambda s: None)
+    assert len(sess2) == 2 and [len(x['msgs']) for x in sess2] == [1, 1]     # ONLY the new message from s1, plus s2
+    assert sess2[0]['existing_nodes'] == [nid]
+    def seg_sync(p):
+        if p['prior_works']:                                                  # s1 continues existing node nid directly
+            return {'works': [{'id': nid, 'parent': None, 'title': 'Billing parser', 'purpose': 'parse billing', 'messages': [0], 'status': 'open', 'holds': []}]}
+        return {'works': [{'id': 'W1', 'parent': None, 'title': 'Deploy billing parser', 'purpose': 'deploy parser', 'messages': [0], 'status': 'finished', 'holds': []}]}
+    sc.q['import_seg'] = [seg_sync, seg_sync]
+    sc.q['import_merge'] = [{'same': [[nid, 'S1:W1']], 'parents': []}]        # s2's work merges into existing nid
+    segs2 = IMP.segment_all(cache, m, sess2, threads=1, log=lambda s: None)
+    merged2 = IMP.merge_all(cache, m, sess2, segs2, threads=1, log=lambda s: None)
+    touched2 = IMP.write_viewer(m, sess2, segs2, merged2, log=lambda s: None)
+    assert touched2 == [nid] and len(m.nodes()) == 1                          # no duplicate node created!
+    assert len(m.node_entries(nid, kinds=('user',))) == 4                     # 2 original + 1 from s1 + 1 from s2, zero duplicates
+    assert m.import_cursor()['pi:s1']['last_order'] == 5 and m.import_cursor()['pi:s2']['last_order'] == 1
+    # Top-level untyped grouping when > SPAN top-level nodes exist
+    for i in range(15):
+        m.set_node(None, source='ctm', title=f'Top {i}', working_dir='D:/Repos/proj')
+    sc.q['group'] = [lambda p: {'groups': [{'title': 'Project group', 'identity': 'proj works', 'parts': [x['id'] for x in p['parts (oldest first)'][:8]]}]}]
+    made, calls = IMP.group_top_level(f, threads=1, log=lambda s: None)
+    assert made and len([c for c in R.visible_children(m, None) if c['type'] == 'node']) <= R.SPAN
+
+
 if __name__ == '__main__':
     fails = 0
     for name, fn in list(globals().items()):

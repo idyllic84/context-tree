@@ -67,11 +67,13 @@ rather than current instructions; the archives themselves were removed on 2026-1
 
 ## Code status
 
-- `src/context_tree/ctm2/` is the mainline implementation of the concept model; `src/context_tree/pilot/` runs it as a local page
-  with pi sessions as executors. Offline tests are `tests/test_ctm2_*.py` and `tests/test_pilot*.py`. Which concept items and user
-  requirements are wired into the running flow, and how each was evaluated, is the table in `docs/implementation-status.md`;
-  keep it current. `src/context_tree/fold/` (tests `tests/test_fold.py`) is a second implementation under construction, designed in
-  `docs/fold-design.md`: the record is primary and the organization is a replaceable index over it; `ctm2` stays as it is.
-  The code keeps only the current version of each flow and prompt, plus at most one candidate under evaluation
+- `src/context_tree/fold/` (tests `tests/test_fold.py`, `tests/test_fold_app.py`) is the **active mainline** (user decision
+  2026-12-26), designed in `docs/fold-design.md`: the append-only record is primary; over it sit two replaceable indexes — one
+  tree of untyped, nested folds recalled by use-based activation (with the user's lasting words as holds), and compiled living
+  knowledge pages maintained by offline consolidation (dreaming).
+- `src/context_tree/ctm2/` and `src/context_tree/pilot/` (tests `tests/test_ctm2_*.py`, `tests/test_pilot*.py`) are **frozen as
+  a read-only control/reference** implementation of the earlier item-extraction concept model (`docs/ctm-concept-model.md`,
+  `docs/implementation-status.md`); no new feature development there.
+- The code keeps only the current version of each flow and prompt, plus at most one candidate under evaluation
   (passed in as a parameter, not a flag); earlier versions and options not adopted live in the evaluation records and version
   history. The earlier packages were removed on 2026-11-23, the first message flow of `ctm2` on 2026-11-25.

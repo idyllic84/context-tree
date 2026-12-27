@@ -278,6 +278,17 @@ Replaced by one tree of untyped nodes grouped by meaning when they exceed a span
 each view by use-based activation with a spread from the focus, and holds (requirements in the user's words) scoped to nodes and
 kept outside the folds. The Goal and Task types and the fixed levels L0-L3 of the concept model are not taken over.
 
+### 6.6 Dual index (living knowledge pages) and promoting CTM-Fold to the mainline (2026-12-26)
+
+Both `ctm2` and the fold tree organize memory along a single work/episodic axis, leaving durable cross-work knowledge about the
+same system, protocol or mechanism scattered across finished branches. Over the same append-only record, CTM-Fold added a second,
+derived, subject-oriented index: living Markdown knowledge pages (`page` facts mirrored to `<root>/knowledge/`), maintained by
+four-step offline consolidation (`Plan` → parallel `Compile` with `extends`/`updates` and `Superseded / History` → cross-page
+`Lint` → targeted `Patch`) using `gpt-6.1-sol` (chosen by blind dual-judge comparison over `gemini-4-neon` and `gemini-4-carbon`;
+[fold-design.md](fold-design.md) 8b). With long-work recall and cross-work knowledge consolidation both in place, the user froze
+`ctm2` / `pilot` as a read-only control and promoted CTM-Fold to the active mainline, replacing its reliance on `pilot.bootstrap`
+with a native ClaudeViewer importer supporting full builds and per-session incremental sync.
+
 ## 7. Patterns in Decision-Making
 
 1. **Structure takes priority over similarity.** This appeared three times (V3 branching by tree, selecting candidates by pointing method in the seventh turn, and vetoing the addition of related work based on similarity). Each time, it was because similar things do not necessarily belong to the same matter.

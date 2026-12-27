@@ -66,14 +66,17 @@ When CTM stops or fails, the pilot keeps the work going:
 - **Before stopping or restarting**, check `GET /api/status`: it lists the executors working now. Stopping cuts their round off;
   it can be continued after the restart, but the round's work in progress is redone.
 
-## CTM-Fold
+## CTM-Fold (active mainline)
 
-A second implementation under construction ([fold-design.md](fold-design.md)): one main conversation whose record is primary,
-indexed by one tree of untyped, nested folds.
+[CTM-Fold](fold-design.md) is the active mainline (`ctm2` / `pilot` are frozen as a read-only control): one main conversation
+whose append-only record is primary, indexed by an untyped nested fold tree and compiled living knowledge pages.
 
 ```sh
 python -m context_tree.fold --root <directory> [--port 8766] [--open]
-python -m context_tree.fold.report --root <directory>      # waiting time, model use, corrections by kind
+python -m context_tree.fold.importer --viewer <local.db> --root <directory>           # full initial import
+python -m context_tree.fold.importer --viewer <local.db> --root <directory> --sync    # incremental sync of new messages
+python -m context_tree.fold.knowledge --root <directory>                              # offline knowledge consolidation
+python -m context_tree.fold.report --root <directory>                                 # waiting time, model use, corrections
 ```
 
 ## History import
