@@ -582,8 +582,9 @@ def group_top_level(flow, *, threads=8, log=print):
 
 # ---- Step 6 & 7: Parallel grouping and bottom-up folding -------------------------------------------------------------------
 
-def group_all(flow, *, nodes=None, threads=8, log=print):
-    """Group every node (or those in `nodes` + new groups under them) with more than SPAN parts in parallel rounds."""
+def group_all(flow, *, nodes=None, threads=8, log=print, chunk_jobs=120):
+    """Group every node (or those in `nodes` + new groups under them) with more than SPAN parts in parallel rounds.
+    Commits every `chunk_jobs` calls so progress is visible and resumable."""
     m = flow.mem
     scope = set(nodes) if nodes is not None else None
     made, rounds, calls = [], 0, 0
@@ -605,21 +606,25 @@ def group_all(flow, *, nodes=None, threads=8, log=print):
                                        'parts after these': len(kids) - k - len(batch)}))
             if not jobs: break
             rounds += 1
-            outs = list(ex.map(lambda j: J.group(j[1], model=flow.models['group'])[0], jobs))
-            calls += len(jobs)
             got = 0
-            for (nid, p), out in zip(jobs, outs):
-                g = flow.apply_group(nid, p, out)
-                made += g; got += len(g)
-                if scope is not None: scope.update(g)
-            m.commit()
+            for off in range(0, len(jobs), chunk_jobs):
+                sub = jobs[off:off + chunk_jobs]
+                outs = list(ex.map(lambda j: J.group(j[1], model=flow.models['group'])[0], sub))
+                calls += len(sub)
+                for (nid, p), out in zip(sub, outs):
+                    g = flow.apply_group(nid, p, out)
+                    made += g; got += len(g)
+                    if scope is not None: scope.update(g)
+                m.commit()
+                if len(jobs) > chunk_jobs:
+                    log(f'grouping round {rounds}: {min(off + chunk_jobs, len(jobs))}/{len(jobs)} calls, {got} groups so far')
             log(f'grouping round {rounds}: {len(jobs)} calls, {got} groups')
             if not got: break
     return made, calls
 
 
-def fold_imported(flow, nodes, *, threads=8, log=print):
-    """Fold the given nodes bottom up: the deepest first, each level in parallel."""
+def fold_imported(flow, nodes, *, threads=8, log=print, chunk_jobs=120):
+    """Fold the given nodes bottom up: the deepest first, each level in parallel (committing in chunks)."""
     m = flow.mem
     by_depth = {}
     for nid in nodes:
@@ -631,9 +636,13 @@ def fold_imported(flow, nodes, *, threads=8, log=print):
             todo = [(nid, flow.fold_payload(nid)) for nid in by_depth[depth]]
             todo = [(nid, p) for nid, p in todo if p]
             if not todo: continue
-            outs = list(ex.map(lambda j: J.fold_node(Fold._call_payload(j[1]), model=flow.models['fold_node'])[0], todo))
-            for (nid, p), out in zip(todo, outs): flow.apply_fold(nid, p, out)
-            m.commit(); calls += len(todo)
+            for off in range(0, len(todo), chunk_jobs):
+                sub = todo[off:off + chunk_jobs]
+                outs = list(ex.map(lambda j: J.fold_node(Fold._call_payload(j[1]), model=flow.models['fold_node'])[0], sub))
+                for (nid, p), out in zip(sub, outs): flow.apply_fold(nid, p, out)
+                m.commit(); calls += len(sub)
+                if len(todo) > chunk_jobs:
+                    log(f'folding depth {depth}: {min(off + chunk_jobs, len(todo))}/{len(todo)} nodes')
             log(f'folded depth {depth}: {len(todo)} nodes')
     return calls
 
