@@ -105,7 +105,7 @@ Analyze first, then return JSON only:
 
 # ---- Helpers ---------------------------------------------------------------------------------------------------------------
 
-def _ask(system, payload, *, model, effort='medium', max_out=16000, role='import'):
+def _ask(system, payload, *, model, effort='low', max_out=16000, role='import'):
     return J.ask(system, payload, model=model, effort=effort, max_out=max_out, role=role)
 
 
@@ -242,24 +242,29 @@ def _prior_from_mem(mem, node_ids):
     return out
 
 
-def _seg_session(cache_dir, mem, s, *, model=IMPORT_MODEL):
+def _seg_session(cache_dir, mem, s, *, model=IMPORT_MODEL, effort='low'):
     seg_dir = cache_dir / 'seg'; seg_dir.mkdir(parents=True, exist_ok=True)
     tag = hashlib.sha1(f"{s['sid']}:{s['last_order']}:{len(s['msgs'])}".encode()).hexdigest()[:16]
     out_f = seg_dir / f'{tag}.json'
     if out_f.exists():
         return json.loads(out_f.read_text(encoding='utf-8'))
 
-    prior = _prior_from_mem(mem, s.get('existing_nodes') or [])
-    prior_map = {w['id']: w for w in prior}
-    works = {}
+    part_f = seg_dir / f'{tag}.part.json'
+    if part_f.exists():
+        st = json.loads(part_f.read_text(encoding='utf-8'))
+        start_off, prior_map, works = int(st.get('next_off', 0)), st.get('prior_map') or {}, st.get('works') or {}
+    else:
+        prior = _prior_from_mem(mem, s.get('existing_nodes') or [])
+        start_off, prior_map, works = 0, {w['id']: w for w in prior}, {}
+
     msgs = s['msgs']
-    for off in range(0, len(msgs), CHUNK):
+    for off in range(start_off, len(msgs), CHUNK):
         part = msgs[off:off + CHUNK]
         span = [{'k': off + i, 'date': datetime.datetime.fromtimestamp(m['t']).strftime('%Y-%m-%d %H:%M') if m['t'] else '',
                  'user': _clip(m['user'], 500), 'reply_end': _clip(m['reply'], 380), 'files': m['files'][:8]}
                 for i, m in enumerate(part)]
         payload = {'cwd': s['cwd'], 'source': s['source'], 'prior_works': list(prior_map.values())[-25:], 'messages': span}
-        out, _ = _ask(SEG_PROMPT, payload, model=model, effort='medium', max_out=16000, role='import_seg')
+        out, _ = _ask(SEG_PROMPT, payload, model=model, effort=effort, max_out=16000, role='import_seg')
         for w in (out.get('works') or []):
             if not isinstance(w, dict) or not w.get('id'): continue
             wid = str(w['id'])
@@ -278,13 +283,19 @@ def _seg_session(cache_dir, mem, s, *, model=IMPORT_MODEL):
                     'holds': [h for h in (w.get('holds') or []) if isinstance(h, dict) and h.get('text')],
                 }
             prior_map[wid] = {'id': wid, 'title': works[wid]['title'], 'purpose': works[wid]['purpose'], 'status': works[wid]['status']}
+        if off + CHUNK < len(msgs):                  # checkpoint long sessions chunk by chunk
+            part_f.write_text(json.dumps({'next_off': off + CHUNK, 'prior_map': prior_map, 'works': works}, ensure_ascii=False), encoding='utf-8')
+
     res = {'sid': s['sid'], 'cwd': s['cwd'], 'last_modified': s['last_modified'], 'last_order': s['last_order'],
            'works': list(works.values())}
     out_f.write_text(json.dumps(res, ensure_ascii=False), encoding='utf-8')
+    if part_f.exists():
+        try: part_f.unlink()
+        except OSError: pass
     return res
 
 
-def segment_all(cache_dir, mem, sessions, *, threads=8, model=IMPORT_MODEL, log=print):
+def segment_all(cache_dir, mem, sessions, *, threads=8, model=IMPORT_MODEL, effort='low', log=print):
     t0 = time.time()
     # Pre-fetch existing node summaries on main thread so worker threads never touch SQLite concurrently
     prior_cache = {}
@@ -304,14 +315,17 @@ def segment_all(cache_dir, mem, sessions, *, threads=8, model=IMPORT_MODEL, log=
 
     done = [0]
     def one(s):
-        r = _seg_session(cache_dir, ro, s, model=model)
+        r = _seg_session(cache_dir, ro, s, model=model, effort=effort)
         done[0] += 1
-        if done[0] % 10 == 0 or done[0] == len(sessions):
+        if done[0] % 5 == 0 or done[0] == len(sessions):
             log(f'segment progress: {done[0]}/{len(sessions)} sessions ({time.time() - t0:.0f} s)')
         return r
 
+    # Schedule longest sessions first to avoid tail latency; restore original chronological order afterwards
+    ordered = sorted(sessions, key=lambda s: -len(s['msgs']))
     with ThreadPoolExecutor(max_workers=max(1, min(threads, len(sessions) or 1))) as ex:
-        segs = list(ex.map(one, sessions))
+        by_sid = {r['sid']: r for r in ex.map(one, ordered)}
+    segs = [by_sid[s['sid']] for s in sessions]
     total_w = sum(len(x['works']) for x in segs)
     log(f'segment: {len(segs)} sessions -> {total_w} work units in {time.time() - t0:.0f} s')
     return segs
@@ -371,7 +385,7 @@ def merge_all(cache_dir, mem, sessions, segs, *, threads=8, model=IMPORT_MODEL, 
         if fp.exists(): return json.loads(fp.read_text(encoding='utf-8'))
         payload = {'working_dir': cwd_key or '(none)', 'existing_works': ex_items,
                    'new_works': [{k: x[k] for k in ('id', 'title', 'purpose', 'span', 'count', 'first_msg', 'last_msg')} for x in part]}
-        out, _ = _ask(MERGE_PROMPT, payload, model=model, effort='medium', max_out=12000, role='import_merge')
+        out, _ = _ask(MERGE_PROMPT, payload, model=model, effort='low', max_out=12000, role='import_merge')
         fp.write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
         return out
 
